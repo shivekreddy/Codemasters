@@ -1,0 +1,82 @@
+# ==============================================================================
+# EON STUDIES: PROJECT CONFIGURATION (reactive power capability)
+# ==============================================================================
+# Separate from the dynamic studies (Working Scripts): the EON phase comes
+# first and needs only the plant, the load flow model and these settings.
+# Units: MW, Mvar, kV, pu.
+# ==============================================================================
+
+project:
+  name:   "NNWZ Novar"
+  number: "10512392"
+  author: "Shivek Reddy"
+
+# ------------------------------------------------------------------------------
+# PLANT
+# ------------------------------------------------------------------------------
+plant:
+  pmax_mw:        189.6      # maximum capacity Pmax at the POC [MW]
+  poc_voltage_kv: 110.0      # nominal POC voltage [kV]
+  module:         "ppm"      # ppm | oppm
+  module_type:    "D"        # RfG type B | C | D
+
+# ------------------------------------------------------------------------------
+# REQUIREMENTS
+#   file : requirements file (relative = next to this config)
+#   table: case table in that file; null = from module and POC voltage
+#          (ppm, < 300 kV -> ppm_lt_300kV)
+# ------------------------------------------------------------------------------
+requirements:
+  file:  "netherlands_RfG_reactive_power.yaml"
+  table: null
+
+# ------------------------------------------------------------------------------
+# POWERFACTORY MODEL (exact loc_name of each element)
+# ------------------------------------------------------------------------------
+elements:
+  base_case:     "GCC_BaseCase"                 # study case copied for every case
+  poc_busbar:    "TenneT HV Station"            # ElmTerm: POC voltage
+  poc_breaker:   "POC Breaker"                  # ElmCoup: P and Q at the POC
+  external_grid: "TenneT Network"               # ElmXnet: its voltage setpoint sets U at the POC
+  station_ctrl:  "Station Control"              # ElmStactrl: Q setpoint at the POC (qsetp)
+  pfc_ctrl:      "Power-Frequency Controller"   # ElmSecctrl: P setpoint at the POC (psetp)
+  # Generating units checked for loading and terminal voltage:
+  # null = every in-service ElmGenstat / ElmPvsys / ElmSym in the model,
+  # or a list of loc_name patterns, e.g. ["TS1-A*", "TS2-B*"]
+  inverters:     null
+
+# ------------------------------------------------------------------------------
+# FOLDERS
+#   <root>\EON Reactive Power\<EON run>\  results of eon_1 (CSV + manifest)
+#   <root>\EON Results\<EON run>\         workbook and diagrams of eon_2
+# ------------------------------------------------------------------------------
+paths:
+  root:    'C:\Users\SHIRED\Downloads\Results Export'
+  eon_run: null      # null = latest EON_* run
+
+# ------------------------------------------------------------------------------
+# REACTIVE POWER CAPABILITY STUDY SETTINGS
+# ------------------------------------------------------------------------------
+reactive_power:
+  # Six-point procedure: P of the low / medium / high points [pu of Pmax].
+  # Must equal the operating points of the site test (10-20 %, 30-50 %, > 60 %).
+  six_point_p:  [0.15, 0.40, 0.80]
+  six_point_u:  1.00          # POC voltage of the six points [pu] (= test voltage)
+
+  # Diagrams (information, not part of the RfG cases): capability sweeps
+  sweeps:            true
+  sweep_pq_p:        [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]   # at U = 1.0 pu
+  sweep_uq_u:        [0.90, 0.925, 0.95, 0.975, 1.00, 1.025, 1.05, 1.075, 1.10] # at P = Pmax
+  sweep_q_request:   0.45     # Q requested beyond the requirement [pu of Pmax]: the plant delivers its limit
+
+  # Load flow loop
+  u_tol_pu:          0.001    # POC voltage reached within this
+  u_max_iter:        15       # external grid setpoint iterations
+  p_search_min:      0.50     # lowest P [pu] tried when the footnote sets no floor
+  p_search_iter:     8        # bisection steps of the maximum P search
+
+  # Evaluation tolerances (project values)
+  q_tol_frac_pmax:   0.01     # Q reached within 1 % of Pmax
+  p_tol_frac_pmax:   0.005    # P reached within 0.5 % of Pmax
+  loading_max_pct:   100.0    # generating unit loading limit [%]
+  unit_u_range_pu:   [0.90, 1.10]   # terminal voltage band (flag only)

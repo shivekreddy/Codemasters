@@ -1,0 +1,251 @@
+"""
+EON studies: shared helpers (config, requirements, case list, folders).
+
+Self-contained: the EON scripts do not use Working Scripts\\gcc_common.py, so
+the EON phase can be set up and run before anything for the dynamic studies.
+
+Pure functions (no PowerFactory) for the requirements and the case list, so
+they are tested in EON\\tests.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+from contextlib import contextmanager
+from datetime import datetime
+
+CONFIG_NAME = "eon_config.yaml"
+RUN_PREFIX = "EON"
+_TAG_FMT = "%Y-%m-%d_%H-%M-%S"
+RESULT_FOLDERS = {
+    "raw":     "EON Reactive Power",   # eon_1: CSV + manifest per run
+    "results": "EON Results",          # eon_2: workbook + diagrams per run
+}
+
+
+# ==============================================================================
+# CONFIG
+# ==============================================================================
+
+def load_yaml(path: str) -> dict:
+    """A YAML file, with a clear error if PyYAML is missing."""
+    try:
+        import yaml
+    except ImportError as exc:
+        raise ImportError('PyYAML is not installed. Run:  "<PF Python>\\python.exe" '
+                          "-m pip install pyyaml  and restart PowerFactory.") from exc
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"File not found:\n  {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def config_path(script_file: str) -> str:
+    """eon_config.yaml next to the script (EON folder)."""
+    return os.path.join(os.path.dirname(os.path.abspath(script_file)), CONFIG_NAME)
+
+
+def load_config(script_file: str) -> tuple[dict, dict, str]:
+    """(project config, requirements, case table name)."""
+    cpath = config_path(script_file)
+    cfg = load_yaml(cpath)
+    for sec in ("plant", "requirements", "elements", "paths", "reactive_power"):
+        if sec not in cfg:
+            raise RuntimeError(f"Section '{sec}:' missing in {cpath}.")
+    rfile = cfg["requirements"]["file"]
+    if not os.path.isabs(rfile):
+        rfile = os.path.join(os.path.dirname(cpath), rfile)
+    req = load_yaml(rfile)
+    return cfg, req, case_table_name(cfg, req)
+
+
+def case_table_name(cfg: dict, req: dict) -> str:
+    """requirements.table, else from the module kind and the POC voltage."""
+    name = cfg["requirements"].get("table")
+    if not name:
+        module = str(cfg["plant"].get("module", "ppm")).lower()
+        kv = float(cfg["plant"]["poc_voltage_kv"])
+        name = "oppm" if module == "oppm" else ("ppm_ge_300kV" if kv >= 300 else "ppm_lt_300kV")
+    if name not in req.get("case_tables", {}):
+        raise RuntimeError(f"Case table '{name}' not in the requirements file "
+                           f"(available: {', '.join(req.get('case_tables', {}))}).")
+    return name
+
+
+# ==============================================================================
+# REQUIREMENTS (pure)
+# ==============================================================================
+
+def interp(points: list, x: float) -> float:
+    """Piecewise linear [[x, y], ...], clamped at the ends."""
+    pts = sorted((float(a), float(b)) for a, b in points)
+    if x <= pts[0][0]:
+        return pts[0][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x <= x1:
+            return y0 if x1 == x0 else y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return pts[-1][1]
+
+
+def uq_key(table: str) -> str:
+    return table
+
+
+def pq_key(cfg_module: str) -> str:
+    return "oppm" if cfg_module == "oppm" else "ppm"
+
+
+def q_required(req: dict, table: str, module: str, u: float, p: float, direction: str) -> float:
+    """
+    Required |Q|/Pmax for maximum lagging ("supply") or leading ("absorb") at
+    POC voltage u [pu] and active power p [pu]: the smaller of the U-Q/Pmax
+    profile (Art. 3.19 sub 1, 2; applies at maximum capacity) and the
+    P-Q/Pmax profile (sub 5, 6), capped at the module's maximum Q/Pmax.
+    """
+    uq = req.get("uq_profile", {}).get(uq_key(table))
+    if uq is None:
+        raise RuntimeError(f"No U-Q/Pmax profile for case table '{table}' in the "
+                           "requirements file.")
+    pq = req["pq_profile"][pq_key(module)]
+    qmax = req["q_max"][pq_key(module)]["lagging" if direction == "supply" else "leading"]
+    return min(interp(uq[direction], u), interp(pq[direction], p), abs(qmax))
+
+
+def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
+    """
+    Every load flow case of the study, in run order:
+      group "rfg"   the case table of the grid code (13 cases for PPM < 300 kV)
+      group "six"   the six-point procedure (low / medium / high P, leading / lagging)
+      group "sweep" capability sweeps for the diagrams (information only)
+    Each case: id, name, group, u, p, q_mode, q_target [pu of Pmax, sign:
+    + lagging], footnote, p_min (lowest P allowed by the footnote, None =
+    no floor / no reduction allowed when no footnote).
+    """
+    module = str(cfg["plant"].get("module", "ppm")).lower()
+    rp = cfg["reactive_power"]
+    out = []
+
+    def q_target(mode, u, p):
+        if mode == "max_lagging":
+            return q_required(req, table, module, u, p, "supply")
+        if mode == "max_leading":
+            return -q_required(req, table, module, u, p, "absorb")
+        if mode == "min_0.2_lagging":
+            return q_required(req, table, module, u, p, "supply")
+        return 0.0                                   # zero, small, none
+
+    for row in req["case_tables"][table]:
+        u, p, mode, fn = float(row["u"]), float(row["p"]), row["q"], row.get("footnote")
+        fn = str(fn) if fn is not None else None
+        red = req.get("p_reduction", {}).get(fn) if fn else None
+        out.append({"id": f"C{int(row['case']):02d}", "group": "rfg", "case": int(row["case"]),
+                    "name": f"EON C{int(row['case']):02d} U{u:.3f} P{p * 100:.0f} {mode}",
+                    "u": u, "p": p, "q_mode": mode, "q_target": q_target(mode, u, p),
+                    "footnote": fn, "p_reduction_allowed": red is not None,
+                    "p_min": (red or {}).get("min_p")})
+    u6 = float(rp.get("six_point_u", 1.0))
+    labels = ("low", "medium", "high")
+    for k, p in enumerate(rp.get("six_point_p", [0.15, 0.40, 0.80])):
+        lo, hi = req["six_point_ranges"][labels[k]]
+        if not lo - 1e-9 <= float(p) <= hi + 1e-9:
+            raise RuntimeError(f"six_point_p {p} is outside the {labels[k]} range "
+                               f"{lo}-{hi} pu of the six-point procedure.")
+        for j, mode in enumerate(("max_leading", "max_lagging")):
+            n = 2 * k + j + 1
+            out.append({"id": f"S{n}", "group": "six", "case": n,
+                        "name": f"EON S{n} U{u6:.3f} P{float(p) * 100:.0f} {mode}",
+                        "u": u6, "p": float(p), "q_mode": mode,
+                        "q_target": q_target(mode, u6, float(p)), "footnote": None,
+                        "p_reduction_allowed": False, "p_min": None})
+    if rp.get("sweeps", True):
+        qreq = float(rp.get("sweep_q_request", 0.45))
+        for p in rp.get("sweep_pq_p", []):
+            for sgn, d in ((-1, "lead"), (1, "lag")):
+                out.append({"id": f"PQ{float(p) * 100:03.0f}{d}", "group": "sweep_pq",
+                            "name": f"sweep PQ P{float(p) * 100:.0f} {d}", "u": 1.0,
+                            "p": float(p), "q_mode": f"request_{d}", "q_target": sgn * qreq,
+                            "footnote": None, "p_reduction_allowed": False, "p_min": None})
+        for u in rp.get("sweep_uq_u", []):
+            for sgn, d in ((-1, "lead"), (1, "lag")):
+                out.append({"id": f"UQ{float(u) * 1000:04.0f}{d}", "group": "sweep_uq",
+                            "name": f"sweep UQ U{float(u):.3f} {d}", "u": float(u),
+                            "p": 1.0, "q_mode": f"request_{d}", "q_target": sgn * qreq,
+                            "footnote": None, "p_reduction_allowed": False, "p_min": None})
+    return out
+
+
+# ==============================================================================
+# FOLDERS AND RUNS
+# ==============================================================================
+
+def results_dir(cfg: dict, kind: str, run: str | None = None, create: bool = True) -> str:
+    root = (cfg.get("paths") or {}).get("root")
+    if not root:
+        raise RuntimeError("No 'paths: root:' in eon_config.yaml.")
+    path = os.path.join(root, RESULT_FOLDERS[kind], *([run] if run else []))
+    if create:
+        os.makedirs(path, exist_ok=True)
+    return path
+
+
+def make_run_tag() -> str:
+    return f"{RUN_PREFIX}_{datetime.now().strftime(_TAG_FMT)}"
+
+
+def latest_run_dir(parent: str) -> str | None:
+    """Newest EON_<timestamp>* folder in parent (renamed folders with a suffix count)."""
+    if not os.path.isdir(parent):
+        return None
+    best = None
+    for name in os.listdir(parent):
+        m = re.match(rf"{RUN_PREFIX}_(\d{{4}}-\d{{2}}-\d{{2}}_\d{{2}}-\d{{2}}-\d{{2}})", name)
+        if m and os.path.isdir(os.path.join(parent, name)):
+            ts = datetime.strptime(m.group(1), _TAG_FMT)
+            if best is None or ts > best[0]:
+                best = (ts, name)
+    return os.path.join(parent, best[1]) if best else None
+
+
+# ==============================================================================
+# POWERFACTORY HELPERS
+# ==============================================================================
+
+def find_element(app, pf_class: str, loc_name: str, required: bool = True):
+    """One element by class and loc_name (case-insensitive), searched in the network data."""
+    netdat = app.GetProjectFolder("netdat")
+    objs = netdat.GetContents(f"*.{pf_class}", 1) if netdat else []
+    hit = next((o for o in objs if o.loc_name.upper() == str(loc_name).upper()), None)
+    if hit is None:
+        hit = next((o for o in app.GetCalcRelevantObjects(f"*.{pf_class}") or []
+                    if o.loc_name.upper() == str(loc_name).upper()), None)
+    if hit is None and required:
+        raise RuntimeError(f"{pf_class} '{loc_name}' not found in the network model "
+                           "(check eon_config.yaml, elements).")
+    return hit
+
+
+def generating_units(app, patterns=None) -> list:
+    """In-service ElmGenstat / ElmPvsys / ElmSym, optionally filtered by loc_name patterns."""
+    units = []
+    for cls in ("ElmGenstat", "ElmPvsys", "ElmSym"):
+        for o in app.GetCalcRelevantObjects(f"*.{cls}") or []:
+            if getattr(o, "outserv", 0):
+                continue
+            if patterns and not any(fnmatch.fnmatchcase(o.loc_name.lower(), str(p).lower())
+                                    for p in patterns):
+                continue
+            units.append(o)
+    return units
+
+
+@contextmanager
+def pf_session(app):
+    """Output window cleared and the user interface unfrozen even on an error."""
+    app.ClearOutputWindow()
+    app.EchoOff()
+    try:
+        yield
+    finally:
+        app.EchoOn()

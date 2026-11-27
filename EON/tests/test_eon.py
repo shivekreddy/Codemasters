@@ -1,0 +1,293 @@
+"""
+Tests for the EON reactive power capability scripts (no PowerFactory needed).
+
+  * requirements: U-Q/Pmax and P-Q/Pmax profiles (Netcode Art. 3.19)
+  * case list: the 13 RfG cases for a PPM < 300 kV, six-point procedure, sweeps
+  * eon_1 load flow loop on a fake plant with a converter current limit:
+    POC voltage iteration, the maximum P search within the footnote allowance
+  * eon_2 evaluation and workbook
+
+Run:  python -m pytest EON/tests -q
+"""
+
+import ast
+import csv
+import json
+import math
+import os
+import sys
+import types
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+EON = os.path.dirname(HERE)
+sys.path.insert(0, EON)
+import eon_common as ec                                          # noqa: E402
+
+REQ = ec.load_yaml(os.path.join(EON, "netherlands_RfG_reactive_power.yaml"))
+PMAX = 189.6
+
+
+def cfg(**rp):
+    base = {"plant": {"pmax_mw": PMAX, "poc_voltage_kv": 110.0, "module": "ppm"},
+            "requirements": {"file": "netherlands_RfG_reactive_power.yaml", "table": None},
+            "elements": {"base_case": "Base", "poc_busbar": "POC", "poc_breaker": "BRK",
+                         "external_grid": "Grid", "station_ctrl": "SC", "pfc_ctrl": "PFC",
+                         "inverters": None},
+            "paths": {"root": "/tmp/unused"},
+            "reactive_power": {"six_point_p": [0.15, 0.40, 0.80], "six_point_u": 1.0,
+                               "sweeps": True, "sweep_pq_p": [0.0, 0.5, 1.0],
+                               "sweep_uq_u": [0.9, 1.0, 1.1], "sweep_q_request": 0.45,
+                               "u_tol_pu": 0.001, "u_max_iter": 15, "p_search_min": 0.5,
+                               "p_search_iter": 8, "q_tol_frac_pmax": 0.01,
+                               "p_tol_frac_pmax": 0.005, "loading_max_pct": 100.0,
+                               "unit_u_range_pu": [0.9, 1.1]}}
+    base["reactive_power"].update(rp)
+    return base
+
+
+# ==============================================================================
+# Requirements and case list
+# ==============================================================================
+
+@pytest.mark.parametrize("u,d,q", [
+    (0.90, "supply", 0.33), (1.05, "supply", 0.33), (1.075, "supply", 0.165), (1.10, "supply", 0.0),
+    (0.90, "absorb", 0.0), (0.925, "absorb", 0.165), (0.95, "absorb", 0.33), (1.10, "absorb", 0.33),
+])
+def test_uq_profile_art_3_19(u, d, q):
+    assert ec.q_required(REQ, "ppm_lt_300kV", "ppm", u, 1.0, d) == pytest.approx(q)
+
+
+@pytest.mark.parametrize("p,q", [(0.0, 0.0), (0.1, 0.165), (0.15, 0.2475), (0.2, 0.33), (1.0, 0.33)])
+def test_pq_profile_art_3_19(p, q):
+    for d in ("supply", "absorb"):
+        assert ec.q_required(REQ, "ppm_lt_300kV", "ppm", 1.0, p, d) == pytest.approx(q)
+
+
+def test_case_table_selection():
+    c = cfg()
+    assert ec.case_table_name(c, REQ) == "ppm_lt_300kV"
+    c["plant"]["poc_voltage_kv"] = 380.0
+    assert ec.case_table_name(c, REQ) == "ppm_ge_300kV"
+
+
+def test_thirteen_rfg_cases():
+    cases = ec.case_list(cfg(), REQ, "ppm_lt_300kV")
+    rfg = [c for c in cases if c["group"] == "rfg"]
+    assert len(rfg) == 13
+    t = {c["case"]: c for c in rfg}
+    assert t[1]["q_target"] == pytest.approx(-0.33) and t[1]["p_min"] == 0.93
+    assert t[2]["q_target"] == pytest.approx(0.33)
+    assert t[6]["u"] == 1.10 and t[6]["q_target"] == pytest.approx(-0.33)
+    assert t[7]["q_target"] == 0.0 and not t[7]["p_reduction_allowed"]
+    assert t[9]["footnote"] == "2" and t[9]["p_min"] is None and t[9]["p_reduction_allowed"]
+    assert t[11]["q_mode"] == "min_0.2_lagging" and t[11]["q_target"] == pytest.approx(0.33)
+    assert t[13]["p_min"] == 0.80 and t[13]["q_mode"] == "none"
+    assert t[3]["q_target"] == pytest.approx(-0.33) and t[3]["p"] == 0.2
+
+
+def test_six_points_and_range_check():
+    six = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "six"]
+    assert [(c["p"], c["q_mode"]) for c in six] == [
+        (0.15, "max_leading"), (0.15, "max_lagging"), (0.40, "max_leading"),
+        (0.40, "max_lagging"), (0.80, "max_leading"), (0.80, "max_lagging")]
+    assert six[1]["q_target"] == pytest.approx(0.2475)      # P-Q profile at 15 % P
+    with pytest.raises(RuntimeError):
+        ec.case_list(cfg(six_point_p=[0.25, 0.40, 0.80]), REQ, "ppm_lt_300kV")
+
+
+# ==============================================================================
+# eon_1 on a fake plant
+# ==============================================================================
+
+SMAX = 1.06 * PMAX          # converter rating: P = 1.0 and Q = 0.33 do NOT fit (sqrt(1.1089) = 1.053)
+X_GRID = 0.05               # dU [pu] per Pmax of Q at the POC
+
+
+class Obj:
+    def __init__(self, name, **a):
+        self.loc_name, self.outserv = name, 0
+        self.__dict__.update(a)
+        self.res = {}
+
+    def GetAttribute(self, k):
+        if k in self.res:
+            return self.res[k]
+        raise AttributeError(k)
+
+
+class FakePF:
+    """Load flow: P and Q at the POC follow the setpoints within the converter
+    rating (Q priority, P curtailed only by the setpoint); U at the POC =
+    external grid setpoint + X_GRID x Q/Pmax."""
+
+    def __init__(self):
+        self.bb, self.brk = Obj("POC"), Obj("BRK")
+        self.xnet = Obj("Grid", usetp=1.0)
+        self.sc, self.pfc = Obj("SC", qsetp=0.0), Obj("PFC", psetp=0.0)
+        self.inv = Obj("INV")
+        self.ldf = types.SimpleNamespace(Execute=self.solve)
+        self.n_lf = 0
+
+    def solve(self):
+        self.n_lf += 1
+        p, q = self.pfc.psetp, self.sc.qsetp
+        q_cap = math.sqrt(max(SMAX ** 2 - p ** 2, 0.0))
+        q = max(-q_cap, min(q_cap, q))
+        s = math.hypot(p, q)
+        self.bb.res["m:u"] = self.xnet.usetp + X_GRID * q / PMAX
+        self.brk.res.update({"m:Psum:bus1": -p, "m:Qsum:bus1": -q})     # load oriented
+        self.inv.res.update({"c:loading": s / SMAX * 100.0, "m:u1:bus1": self.bb.res["m:u"] + 0.02})
+        return 0
+
+    # PowerFactory application API used by eon_1 / eon_common
+    def GetFromStudyCase(self, name):
+        return self.ldf
+
+    def GetCalcRelevantObjects(self, pat):
+        return [self.inv] if pat == "*.ElmGenstat" else []
+
+    def GetProjectFolder(self, key):
+        return None
+
+
+def load_eon1():
+    pf = types.ModuleType("powerfactory")
+    pf.GetApplication = lambda: None
+    sys.modules["powerfactory"] = pf
+    path = os.path.join(EON, "eon_1_reactive_power_cases.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    tree.body = [n for n in tree.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call))]
+    ns = {"__file__": path, "__name__": "eon1"}
+    exec(compile(tree, path, "exec"), ns)
+    return ns
+
+
+def plant(ns, app):
+    pl = ns["Plant"].__new__(ns["Plant"])
+    pl.app, pl.cfg, pl.rp, pl.pmax = app, cfg(), cfg()["reactive_power"], PMAX
+    pl.poc_bb, pl.poc_brk, pl.xnet, pl.sc, pl.pfc = app.bb, app.brk, app.xnet, app.sc, app.pfc
+    pl.patterns, pl.orientation = None, None
+    return pl
+
+
+def test_voltage_iteration_and_orientation():
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    case = {c["case"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"}[7]
+    r = pl.run_case(case)                     # U 1.10, P 100 %, Q 0
+    assert r["converged"] and r["u_poc"] == pytest.approx(1.10, abs=0.001)
+    assert pl.orientation == -1 and r["p_poc_mw"] == pytest.approx(PMAX)
+    assert not r["p_reduced"]
+
+
+def test_max_p_search_within_footnote_1():
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    case = {c["case"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"}[2]
+    r = pl.run_case(case)                     # U 1.0, P 100 %, max lagging, footnote 1
+    p_exp = math.sqrt(SMAX ** 2 - (0.33 * PMAX) ** 2) / PMAX      # 1.0074 -> capped by P 100 %? no:
+    # with SMAX = 1.06 Pmax, P = 1.0 and Q = 0.33 need 1.053 Pmax: it fits, no reduction
+    assert r["p_final_pu"] == 1.0 and not r["p_reduced"]
+    assert r["q_poc_mvar"] == pytest.approx(0.33 * PMAX)
+    assert p_exp > 1.0
+
+
+def test_max_p_search_reduces_p(monkeypatch):
+    global SMAX
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    case = {c["case"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"}[2]
+    r = pl.run_case(case)
+    p_true = math.sqrt((1.03 * PMAX) ** 2 - ((0.33 - 0.01) * PMAX) ** 2) / PMAX   # Q within 1 % tol
+    assert r["p_reduced"] and 0.93 <= r["p_final_pu"] <= p_true + 1e-9
+    assert r["p_final_pu"] == pytest.approx(p_true, abs=0.07 / 2 ** 8 + 1e-6)
+    assert "P reduced" in r["flags"]
+
+
+def test_requirement_not_met_at_footnote_floor(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.95 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    case = {c["case"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"}[2]
+    r = pl.run_case(case)
+    assert r["p_final_pu"] == pytest.approx(0.93) and "not met" in r["flags"]
+
+
+# ==============================================================================
+# eon_2 evaluation and workbook
+# ==============================================================================
+
+import eon_2_reactive_power_check as e2                          # noqa: E402
+
+
+def write_run(folder, rows, cases):
+    fields = ["id", "group", "case", "name", "u_target", "p_target", "q_mode", "q_target_pu",
+              "footnote", "p_min_allowed", "converged", "u_poc", "p_poc_mw", "q_poc_mvar",
+              "p_setpoint_mw", "q_setpoint_mvar", "xnet_usetp", "p_final_pu", "p_reduced",
+              "p_search_steps", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
+              "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units", "taps", "flags"]
+    with open(os.path.join(folder, "eon_cases.csv"), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows(rows)
+    c = cfg()
+    man = {"run_tag": "EON_test", "plant": c["plant"], "case_table": "ppm_lt_300kV",
+           "requirements": REQ, "reactive_power": c["reactive_power"], "cases": cases}
+    with open(os.path.join(folder, "eon_manifest.json"), "w") as f:
+        json.dump(man, f)
+
+
+def simulated_rows(smax):
+    """Every case run on the fake plant with converter rating smax."""
+    global SMAX
+    old, SMAX = SMAX, smax
+    try:
+        ns, app = load_eon1(), FakePF()
+        pl = plant(ns, app)
+        cases = ec.case_list(cfg(), REQ, "ppm_lt_300kV")
+        rows = []
+        for c in cases:
+            r = pl.run_case(c) if c["group"] in ("rfg", "six") else pl.run_point(c, c["p"])
+            r.setdefault("p_reduced", False)
+            rows.append(ns["row_for"](c, r))
+        return rows, cases
+    finally:
+        SMAX = old
+
+
+def test_check_all_pass_with_sufficient_rating(tmp_path):
+    rows, cases = simulated_rows(1.06 * PMAX)
+    write_run(str(tmp_path), rows, cases)
+    rr, man = e2.load_run(str(tmp_path))
+    res = {r["id"]: e2.evaluate(r, man)["result"] for r in rr if r["group"] in ("rfg", "six")}
+    assert set(res.values()) == {"PASS"}, res
+    out = os.path.join(str(tmp_path), "out.xlsx")
+    assert e2.run(str(tmp_path), out) == 0
+    import openpyxl
+    wb = openpyxl.load_workbook(out)
+    assert wb.sheetnames[0] == "Summary" and "RfG cases" in wb.sheetnames
+    assert os.path.isfile(os.path.join(str(tmp_path), "uq_diagram.png"))
+
+
+def test_check_fails_with_small_rating(tmp_path):
+    rows, cases = simulated_rows(0.95 * PMAX)
+    write_run(str(tmp_path), rows, cases)
+    rr, man = e2.load_run(str(tmp_path))
+    res = {r["id"]: e2.evaluate(r, man) for r in rr if r["group"] == "rfg"}
+    assert res["C02"]["result"] == "FAIL" and not res["C02"]["checks"]["Q"]
+    # full P alone overloads a 0.95 Pmax converter: fails on unit loading
+    assert res["C07"]["result"] == "FAIL" and not res["C07"]["checks"]["loading"]
+    assert res["C03"]["result"] == "PASS"            # 20 % P with 0.33 Q fits
+
+
+def test_p_not_at_setpoint_flagged():
+    man = {"plant": {"pmax_mw": PMAX}, "reactive_power": cfg()["reactive_power"]}
+    r = {"converged": True, "u_poc": 1.0, "u_target": 1.0, "p_poc_mw": 150.0, "p_target": 1.0,
+         "p_setpoint_mw": PMAX, "q_poc_mvar": 0.0, "q_mode": "zero", "q_target_pu": 0.0,
+         "footnote": None, "p_reduced": False, "p_min_allowed": None,
+         "unit_loading_max_pct": 80.0}
+    e = e2.evaluate(r, man)
+    assert e["result"] == "FAIL" and any("Secondary Control" in f for f in e["flags"])

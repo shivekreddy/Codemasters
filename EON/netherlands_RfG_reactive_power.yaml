@@ -1,0 +1,99 @@
+# ==============================================================================
+# REACTIVE POWER CAPABILITY REQUIREMENTS, NETHERLANDS (PPM)
+# ==============================================================================
+# Source: Netbeheer Nederland "RfG compliance verification Power generating
+# modules type B, C and D", version 2.0, paragraph 4.2.8 (Reactive power
+# capability; Reactive power capability simulations), and Netcode
+# elektriciteit Art. 3.19 sub 1-9 (PPM type B, C and D < 300 kV), Art. 3.15
+# sub 9a.
+#
+# Sign convention (as in the compliance document): Q/Pmax positive = lagging
+# (inductive, reactive power supplied / exported), negative = leading
+# (capacitive, reactive power absorbed). Voltages in pu of the nominal POC
+# voltage. P in pu of Pmax.
+#
+# Read by EON\eon_1_reactive_power_cases.py (case set-up) and
+# EON\eon_2_reactive_power_check.py (evaluation). Nothing about the
+# requirements is hard-coded in the scripts.
+# ==============================================================================
+
+meta:
+  country: "Netherlands"
+  document: "NBNL RfG compliance verification v2.0, 4.2.8; Netcode elektriciteit Art. 3.19"
+
+# Maximum leading / lagging Q/Pmax per module kind (4.2.8 Simulations table)
+q_max:
+  ppm:  {leading: -0.33, lagging: 0.33}
+  oppm: {leading: -0.40, lagging: 0.35}
+
+# U-Q/Pmax profile at maximum capacity, PPM type B, C, D < 300 kV
+# (Art. 3.19 sub 1, 2). Piecewise linear, [U pu, Q/Pmax].
+uq_profile:
+  ppm_lt_300kV:
+    supply:   [[0.90, 0.33], [1.05, 0.33], [1.10, 0.00]]   # sub 1a, 1b
+    absorb:   [[0.90, 0.00], [0.95, 0.33], [1.10, 0.33]]   # sub 2a, 2b
+    # sub 3: supplying between 0.90 and 0.95 pu, P may be reduced (current
+    # limit) in the area between this line and the profile of sub 1
+    supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]
+
+# P-Q/Pmax profile below maximum capacity (Art. 3.19 sub 5, 6).
+# Piecewise linear, [P pu, |Q|/Pmax].
+pq_profile:
+  ppm:
+    supply: [[0.00, 0.00], [0.20, 0.33], [1.00, 0.33]]     # sub 5
+    absorb: [[0.00, 0.00], [0.20, 0.33], [1.00, 0.33]]     # sub 6
+    # sub 7: between 0.93 and 1.0 pu P may be reduced along Q/Pmax 0 at
+    # 1.0 pu to 0.33 at 0.93 pu (current limit)
+    reduced_p_line: [[1.00, 0.00], [0.93, 0.33]]
+    # sub 8: when |S| < 10 % of Smax, a deviation of 10 % of Smax is allowed
+    small_s_frac: 0.10
+
+# Allowed active power reduction (footnotes of the case tables)
+p_reduction:
+  "1": {min_p: 0.93, basis: "Art. 3.19 sub 7: at high P and Q, P down to 0.93 pu (current limit)"}
+  "2": {min_p: null, basis: "Art. 3.19 sub 3: at 0.90-0.95 pu, P reduced as much as technically necessary (current limit)"}
+  "3": {min_p: 0.80, basis: "Art. 3.15 sub 9a: at 0.85-0.90 pu, P down to 0.80 pu (max. 20 min)"}
+
+# ------------------------------------------------------------------------------
+# Case tables ("Additional simulations for PPM and OPPM")
+#   q:  max_leading | max_lagging | zero | small (|Q| <= 10 % Pmax) |
+#       min_0.2_lagging (between 20 % Pmax and maximum lagging) | none
+#   footnote: allowed P reduction (see p_reduction), or null
+# ------------------------------------------------------------------------------
+case_tables:
+  ppm_lt_300kV:          # PPM type B, C and type D < 300 kV (13 cases)
+    - {case: 1,  u: 1.00, p: 1.00, q: max_leading,     footnote: "1"}
+    - {case: 2,  u: 1.00, p: 1.00, q: max_lagging,     footnote: "1"}
+    - {case: 3,  u: 1.00, p: 0.20, q: max_leading,     footnote: null}
+    - {case: 4,  u: 1.00, p: 0.20, q: max_lagging,     footnote: null}
+    - {case: 5,  u: 1.00, p: 0.00, q: small,           footnote: null}
+    - {case: 6,  u: 1.10, p: 1.00, q: max_leading,     footnote: "1"}
+    - {case: 7,  u: 1.10, p: 1.00, q: zero,            footnote: null}
+    - {case: 8,  u: 1.05, p: 1.00, q: max_lagging,     footnote: "1"}
+    - {case: 9,  u: 0.95, p: 1.00, q: max_lagging,     footnote: "2"}
+    - {case: 10, u: 0.95, p: 1.00, q: max_leading,     footnote: "2"}
+    - {case: 11, u: 0.90, p: 1.00, q: min_0.2_lagging, footnote: "2"}
+    - {case: 12, u: 0.90, p: 1.00, q: zero,            footnote: "2"}
+    - {case: 13, u: 0.85, p: 1.00, q: none,            footnote: "3"}
+  ppm_ge_300kV:          # PPM type D >= 300 kV (12 cases)
+    - {case: 1,  u: 1.00, p: 1.00, q: max_leading,     footnote: "1"}
+    - {case: 2,  u: 1.00, p: 1.00, q: max_lagging,     footnote: "1"}
+    - {case: 3,  u: 1.00, p: 0.20, q: max_leading,     footnote: null}
+    - {case: 4,  u: 1.00, p: 0.20, q: max_lagging,     footnote: null}
+    - {case: 5,  u: 1.00, p: 0.00, q: small,           footnote: null}
+    - {case: 6,  u: 1.05, p: 1.00, q: max_leading,     footnote: "1"}
+    - {case: 7,  u: 1.05, p: 1.00, q: zero,            footnote: null}
+    - {case: 8,  u: 0.95, p: 1.00, q: max_lagging,     footnote: "2"}
+    - {case: 9,  u: 0.90, p: 1.00, q: min_0.2_lagging, footnote: "2"}
+    - {case: 10, u: 0.90, p: 1.00, q: zero,            footnote: "2"}
+    - {case: 11, u: 0.95, p: 1.00, q: max_leading,     footnote: "2"}
+    - {case: 12, u: 0.85, p: 1.00, q: none,            footnote: "3"}
+
+# Six-point procedure ("Table PPM and OPPM simulations"): low, medium and high
+# P, maximum leading and lagging. The P values must equal the operating points
+# of the reactive power capability test (the simulations are later used to
+# validate the model against it); set them in eon_config.yaml.
+six_point_ranges:
+  low:    [0.10, 0.20]
+  medium: [0.30, 0.50]
+  high:   [0.60, 1.00]
