@@ -7,6 +7,7 @@ config and no PyYAML.
 | Script | Runs in | Does |
 |---|---|---|
 | `frt_standalone_export.py` | PowerFactory (ComPython) | Exports the results of every FRT study case to CSV, with the same files and layout as the suite's `frt_3_export_raw_data.py`. |
+| `frt_recovery_times.py` | PowerFactory (ComPython) | Prints the rise and settling time of the GU active power and active current after fault clearance, one line per case, read straight from the result files. Use it to compare against PSS/E and PSCAD. |
 | `frt_standalone_check.py` | PowerFactory (ComPython) or the command line | The suite's `frt_5_compliance_check.py` in one file. It does the same evaluation and writes the same workbook (Summary first, then the chapter 5.4 report tables) and the same plots. |
 
 ## 1. Export
@@ -46,3 +47,25 @@ Set these at the top of `frt_standalone_check.py`:
   The defaults are the NNWZ Novar values.
 
 Command line: `python frt_standalone_check.py "<export folder>" --out results.xlsx --plots`.
+
+## 3. Recovery times (`frt_recovery_times.py`)
+
+Set these at the top: `CASE_FOLDER` and the `SIGNALS` (element name and variable, e.g. the
+inverter's `m:Psum:bus1` and `m:i1P:bus1`). Add the POC breaker if you want it too. The fault and
+clearance times are read from each case's short-circuit events. The results appear in the output
+window only:
+
+```
+  3P-5U-Q0     t_c  10.420 s  GU P   : rise 90 % 225 ms | settling 237 ms | 10-90 % 200 ms (6.52 MW/s) | 0.698 -> 2.328 MW (100.0 % of pre-fault)
+                              GU Ip1 : rise 90 % 225 ms | settling 237 ms | ...
+```
+
+All times are measured from the clearance t_c:
+
+| Value | Definition |
+|---|---|
+| rise | Time until the signal reaches 90 % of its change and holds there for 20 ms, so a spike at the clearance is not counted. |
+| settling | Time until the signal stays within ±5 % of the change around its final value. The final value is the mean over the last 1 s of the run. |
+| 10-90 % | Duration of the ramp, with the average ramp rate. |
+
+All of these limits can be changed in the settings.
