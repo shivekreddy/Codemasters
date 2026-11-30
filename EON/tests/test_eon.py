@@ -490,3 +490,17 @@ def test_apply_taps():
     pl.cfg["elements"]["tap_positions"] = {"nothing*": 1}
     with pytest.raises(RuntimeError, match="no transformer"):
         pl.apply_taps()
+
+
+def test_voltage_checked_at_busbars():
+    """inverter_u_busbars: the limit is read at the LV station busbars."""
+    ns, app = load_eon1(), FakePF()
+    zvk = Obj("ZVK 3")
+    zvk.res["m:u"] = 1.100
+    app.GetCalcRelevantObjects = lambda pat: [zvk] if pat == "*.ElmTerm" else (
+        [app.inv] if pat == "*.ElmGenstat" else [])
+    pl = plant(ns, app)
+    pl.rp = dict(pl.rp, inverter_u_busbars=["ZVK*"])
+    case = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C07"]
+    r = pl.run_point(case, 1.0)
+    assert r["unit_u_max_pu"] == 1.100 and r["unit_u_max_name"] == "ZVK 3"

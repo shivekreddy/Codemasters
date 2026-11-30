@@ -192,7 +192,16 @@ class Plant:
         r.update(u_poc=attr(self.poc_bb, "m:u"), p_poc_mw=s * p1, q_poc_mvar=s * q1)
         units = ec.generating_units(self.app, self.patterns)
         load = [(attr(g, "c:loading", 0.0), g.loc_name) for g in units]
-        uu = [(attr(g, "m:u1:bus1", attr(g, "m:u:bus1")), g.loc_name) for g in units]
+        bb = self.rp.get("inverter_u_busbars")
+        if bb:
+            # voltage checked at these LV busbars (e.g. the station busbars
+            # "ZVK*") instead of at the inverter terminals
+            pats = [bb] if isinstance(bb, str) else list(bb)
+            terms = [t for t in self.app.GetCalcRelevantObjects("*.ElmTerm") or []
+                     if any(fnmatch.fnmatchcase(t.loc_name.lower(), str(p).lower()) for p in pats)]
+            uu = [(attr(t, "m:u"), t.loc_name) for t in terms]
+        else:
+            uu = [(attr(g, "m:u1:bus1", attr(g, "m:u:bus1")), g.loc_name) for g in units]
         uu = [x for x in uu if x[0] is not None]
         r["n_units"] = len(units)
         if load:
@@ -331,6 +340,12 @@ class Plant:
                 f"{r2['p_poc_mw']:.3f} MW). In the base case's load flow command set "
                 "'Active Power Control: According to Secondary Control' and check that the "
                 "power-frequency controller holds the inverters (elements.pfc_ctrl).")
+        if self.rp.get("inverter_u_busbars") and r1.get("unit_u_max_pu") is None:
+            raise RuntimeError(f"No busbar matches inverter_u_busbars "
+                               f"{self.rp.get('inverter_u_busbars')!r}.")
+        if self.rp.get("inverter_u_busbars"):
+            say(f"    Check: voltage limit checked at the busbars "
+                f"{self.rp.get('inverter_u_busbars')!r}, NOT at the inverter terminals")
         if r1.get("unit_u_max_pu") is None or r1.get("unit_imax_pu") is None:
             raise RuntimeError(
                 "The generating unit results (terminal voltage m:u1:bus1 / m:u:bus1, loading "

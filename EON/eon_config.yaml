@@ -94,6 +94,12 @@ reactive_power:
   # shown as 1.10 passes (up to 1.1049). Ridderkerk Rev D used 2 (Table 4-1:
   # case 7 Umax "1.10" at 0.95 MW accepted).
   inverter_u_decimals: 3
+  # Where the terminal voltage limit is checked: null = at the inverter
+  # terminals (recommended: the inverter's range applies there). A busbar
+  # name / pattern list, e.g. ["ZVK*"], checks it at those LV station busbars
+  # instead (Ridderkerk Rev D Table 4-1 read 1.10 pu at the ZVK busbar while
+  # the inverter terminals, after the LV cable, were at 1.11 pu).
+  inverter_u_busbars: null
 
   # Six-point procedure (NBNL 4.2.8): P of the low / medium / high points
   # [pu of Pmax] = the operating points of the site test (10-20 %, 30-50 %, > 60 %)
