@@ -15,10 +15,22 @@ project:
 # PLANT
 # ------------------------------------------------------------------------------
 plant:
-  pmax_mw:        189.6      # maximum capacity Pmax at the POC [MW]
+  # Maximum capacity Pmax at the POC [MW]:
+  #   null  = DETERMINED by eon_1: the highest Pmax at which every RfG case
+  #           passes (P and Q both scale with Pmax), see pmax_search below
+  #   value = use this Pmax and check it
+  pmax_mw:        null
   poc_voltage_kv: 110.0      # nominal POC voltage [kV]
   module:         "ppm"      # ppm | oppm
   module_type:    "D"        # RfG type B | C | D
+
+# Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
+#   max_mw: null = sum of the in-service generating unit ratings (sgn x ngnum)
+#   min_mw: null = half of max_mw
+pmax_search:
+  min_mw: null
+  max_mw: null
+  tol_mw: 0.1          # stop when the bracket is narrower than this [MW]
 
 # ------------------------------------------------------------------------------
 # REQUIREMENTS

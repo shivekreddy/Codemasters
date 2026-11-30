@@ -263,6 +263,17 @@ def diagrams(rows, man, out_dir):
     return paths
 
 
+def pmax_text(man: dict) -> str:
+    pm = man.get("pmax") or {}
+    p = float(man["plant"]["pmax_mw"])
+    if pm.get("mode") == "determined":
+        lim = pm.get("limiting_case")
+        return (f"Pmax {p:.2f} MW DETERMINED: the highest Pmax at which every RfG case passes "
+                f"(search step {pm.get('tol_mw', 0.1)} MW)"
+                + (f"; limiting case just above: {lim}" if lim else f"; {pm.get('note')}"))
+    return f"Pmax {p:g} MW as given in eon_config.yaml"
+
+
 def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> None:
     from openpyxl import Workbook
     pmax = float(man["plant"]["pmax_mw"])
@@ -280,6 +291,7 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
     ws.cell(1, 1, f"Reactive power capability ({man.get('run_tag', '')}), "
                   f"Pmax {pmax:g} MW, table '{man['case_table']}'").font = Font(bold=True, size=13)
     ws.cell(2, 1, f"{len(alle)} case(s): {len(alle) - n_fail} pass, {n_fail} fail. Failed cells are red.")
+    ws.cell(3, 1, pmax_text(man))
     head, body, fails = case_rows(allr, alle, pmax)
     _table(ws, 4, "All cases (RfG case table, then the six-point procedure)", head, body, fails,
            [7, 10, 12, 44, 10, 10, 10, 10, 9, 12, 9, 70])
@@ -310,11 +322,19 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
             "Q/Pmax", "Unit loading max [%]", "Converged"], body, None,
            [12, 9, 9, 13, 9, 10, 10, 9, 12, 10])
 
+    log = (man.get("pmax") or {}).get("log")
+    if log:
+        ws = wb.create_sheet("Pmax search")
+        _table(ws, 1, "Pmax search: every RfG case at each Pmax tried (bisection)",
+               ["Pmax tried [MW]", "All RfG cases", "First failing case"],
+               [[round(e["pmax_mw"], 2), "PASS" if e["pass"] else "FAIL", e.get("fail") or ""]
+                for e in log], {(i, 1) for i, e in enumerate(log) if not e["pass"]}, [16, 14, 110])
+
     ws = wb.create_sheet("info")
     rp = man.get("reactive_power", {})
     info = [("Basis", man["requirements"].get("meta", {}).get("document")),
             ("Run", man.get("run_tag")), ("Created", man.get("created")),
-            ("Pmax", f"{pmax:g} MW"), ("POC", f"{man['plant'].get('poc_voltage_kv')} kV"),
+            ("Pmax", pmax_text(man)), ("POC", f"{man['plant'].get('poc_voltage_kv')} kV"),
             ("Case table", man["case_table"]),
             ("Q sign", "positive = lagging (supply / export), negative = leading (absorb)"),
             ("Q tolerance", f"{rp.get('q_tol_frac_pmax', 0.01) * 100:g} % Pmax (project value)"),
@@ -356,6 +376,7 @@ def run(folder: str, out: str | None = None, plots: bool = True) -> int:
     for r in [r for r in rows if r["group"] in ("rfg", "six")]:
         e = evaluate(r, man)
         _say(f"   {r['id']:4s} {e['result']:5s} " + " | ".join(e["flags"]))
+    _say(pmax_text(man))
     _say(f"\nWritten: {out}")
     return 0
 

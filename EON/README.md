@@ -20,7 +20,7 @@ EON\
   tests\test_eon.py                    tests (no PowerFactory needed)
 ```
 
-Copy the whole `EON` folder to the project. Both scripts read `eon_config.yaml` from their own folder.
+Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to determine Pmax. Both scripts read `eon_config.yaml` from their own folder.
 
 ## Cases
 
@@ -33,7 +33,28 @@ Copy the whole `EON` folder to the project. Both scripts read `eon_config.yaml` 
 - Q sign: positive is lagging (supplied), negative is leading (absorbed), as in the compliance document.
 - "Max lagging / leading" is the required Q/Pmax: the smaller of the U-Q/Pmax profile (sub 1, 2) and the P-Q/Pmax profile (sub 5, 6). At 15 % P, for example, this is 0.2475.
 
-## What eon_1 does per case
+## Step 1: Pmax (maximum capacity at the POC)
+
+With `plant.pmax_mw: null`, eon_1 **finds Pmax**: the highest Pmax at which every RfG case passes.
+P and the Q requirement (Q/Pmax 0.33) both scale with Pmax, so it bisects over Pmax. At each Pmax
+it tries, it runs all RfG cases. A case passes when:
+
+- the P asked is delivered (or reduced within the footnote's allowance);
+- the required Q is reached;
+- the POC voltage is on target;
+- no generating unit is above `loading_max_pct`.
+
+Search settings:
+
+- **Bracket.** The upper end is `pmax_search.max_mw`; null uses the sum of the in-service unit ratings (sgn × ngnum). The lower end is `pmax_search.min_mw`; null uses half the upper end.
+- **Step.** The search stops at `tol_mw`.
+- **Where it runs.** In a scratch case, "EON Pmax search".
+
+The result is printed with the **limiting case**: the first case that fails just above Pmax.
+The workbook shows it too, plus a "Pmax search" sheet listing every Pmax tried. With a value in
+`pmax_mw`, that value is used and checked.
+
+## Step 2: what eon_1 does per case (at that Pmax)
 
 1. It copies the base case into `Study Cases\EON_<timestamp>\`, with its own operational scenario copied from the base case's.
 2. It sets the setpoints:

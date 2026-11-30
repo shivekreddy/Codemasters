@@ -5,8 +5,19 @@
 # simulations"; Netcode elektriciteit Art. 3.19 (PPM). Requirements and case
 # tables: netherlands_RfG_reactive_power.yaml. Project: eon_config.yaml.
 #
-# Per case (13 RfG cases for a PPM < 300 kV, the six-point procedure, and the
-# capability sweeps for the diagrams) the script
+# STEP 1, Pmax (plant.pmax_mw: null in eon_config.yaml): the script searches
+# the maximum capacity Pmax at the POC, the HIGHEST Pmax for which every RfG
+# case passes: P = the case's share of Pmax delivered (or reduced within the
+# footnote's allowance), Q = the required share of Pmax (Q/Pmax 0.33 ...)
+# reached, the POC voltage on target, no generating unit above its loading
+# limit. Both P and Q scale with Pmax, so this is a bisection over Pmax
+# (between pmax_search.min_mw and max_mw, default: half of / the sum of the
+# generating unit ratings), run in a scratch case "EON Pmax search". The
+# first RfG case that fails just above the result is reported as the
+# limiting case. With a value in plant.pmax_mw that value is used (checked).
+#
+# STEP 2, with that Pmax, per case (13 RfG cases for a PPM < 300 kV, the
+# six-point procedure, and the capability sweeps for the diagrams) the script
 #   * copies the base case into Study Cases\EON_<timestamp>\ with its own
 #     operational scenario (a copy of the base case's), so every case can be
 #     opened and checked in PowerFactory;
@@ -83,7 +94,8 @@ class Plant:
     def __init__(self, app, cfg):
         el, self.app, self.cfg = cfg["elements"], app, cfg
         self.rp = cfg["reactive_power"]
-        self.pmax = float(cfg["plant"]["pmax_mw"])
+        pm = cfg["plant"].get("pmax_mw")
+        self.pmax = float(pm) if pm not in (None, "", 0) else None   # None: searched
         self.poc_bb = ec.find_element(app, "ElmTerm", el["poc_busbar"])
         self.poc_brk = ec.find_element(app, "ElmCoup", el["poc_breaker"])
         self.xnet = ec.find_element(app, "ElmXnet", el["external_grid"])
@@ -143,8 +155,14 @@ class Plant:
         return r
 
     def acceptable(self, case, r):
-        """Converged, Q requirement met, no unit overloaded (used by the P search)."""
-        if not r.get("converged"):
+        """Converged, POC voltage on target, the P asked delivered, Q requirement
+        met, no unit overloaded (used by the P search and the Pmax search)."""
+        if not r.get("converged") or r.get("p_poc_mw") is None:
+            return False
+        if abs(r["u_poc"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
+            return False
+        ptol = float(self.rp.get("p_tol_frac_pmax", 0.005)) * self.pmax
+        if r["p_poc_mw"] < r["p_final_pu"] * self.pmax - ptol:
             return False
         tol = float(self.rp.get("q_tol_frac_pmax", 0.01)) * self.pmax
         q, mode = r["q_poc_mvar"], case["q_mode"]
@@ -199,6 +217,68 @@ class Plant:
         return r
 
 
+    def unit_rating_mw(self):
+        """Sum of the in-service generating unit ratings [MVA] (sgn x ngnum), or None."""
+        tot = 0.0
+        for g in ec.generating_units(self.app, self.patterns):
+            try:
+                tot += float(getattr(g, "sgn")) * float(getattr(g, "ngnum", 1) or 1)
+            except Exception:
+                return None
+        return tot or None
+
+    def rfg_passes(self, rfg_cases, pmax):
+        """(True, None) if every RfG case passes at this Pmax, else (False, why)."""
+        self.pmax = pmax
+        for case in rfg_cases:
+            r = self.run_case(case)
+            if not self.acceptable(case, r):
+                why = (f"{case['id']} (U {case['u']:.3f}, P {case['p'] * 100:.0f} %, "
+                       f"{case['q_mode']})")
+                if r.get("converged") and r.get("p_poc_mw") is not None:
+                    why += (f": P {r['p_poc_mw']:.2f} MW, Q {r['q_poc_mvar']:.2f} Mvar, "
+                            f"U {r['u_poc']:.4f}, unit loading "
+                            f"{r.get('unit_loading_max_pct', 0):.1f} %")
+                else:
+                    why += ": load flow not converged"
+                return False, why
+        return True, None
+
+    def search_pmax(self, rfg_cases, say):
+        """Bisection for the highest Pmax at which every RfG case passes."""
+        ps = self.cfg.get("pmax_search") or {}
+        hi = ps.get("max_mw") or self.unit_rating_mw()
+        if not hi:
+            raise RuntimeError("Upper bound for the Pmax search unknown: set "
+                               "pmax_search.max_mw in eon_config.yaml.")
+        hi = float(hi)
+        lo = float(ps.get("min_mw") or 0.5 * hi)
+        tol = float(ps.get("tol_mw", 0.1))
+        log = []
+        ok, why = self.rfg_passes(rfg_cases, hi)
+        log.append((hi, ok, why))
+        say(f"    Pmax {hi:9.2f} MW : {'pass' if ok else 'FAIL at ' + why}")
+        if ok:
+            return hi, None, log, "upper bound of the search passes (pmax_search.max_mw)"
+        ok, why_lo = self.rfg_passes(rfg_cases, lo)
+        log.append((lo, ok, why_lo))
+        say(f"    Pmax {lo:9.2f} MW : {'pass' if ok else 'FAIL at ' + why_lo}")
+        if not ok:
+            raise RuntimeError(f"The RfG cases fail even at Pmax = {lo:.2f} MW "
+                               f"({why_lo}). Lower pmax_search.min_mw, or check the model.")
+        limiting = why
+        while hi - lo > tol:
+            mid = 0.5 * (lo + hi)
+            ok, why = self.rfg_passes(rfg_cases, mid)
+            log.append((mid, ok, why))
+            say(f"    Pmax {mid:9.2f} MW : {'pass' if ok else 'FAIL at ' + why}")
+            if ok:
+                lo = mid
+            else:
+                hi, limiting = mid, why
+        return lo, limiting, log, None
+
+
 def row_for(case, r):
     row = {"id": case["id"], "group": case["group"], "case": case.get("case"),
            "name": case["name"], "u_target": case["u"], "p_target": case["p"],
@@ -228,8 +308,7 @@ def _run(app):
     n_rfg = sum(c["group"] == "rfg" for c in cases)
     n_six = sum(c["group"] == "six" for c in cases)
     n_sw = len(cases) - n_rfg - n_six
-    app.PrintPlain(f"  Pmax {pl.pmax:g} MW, POC {cfg['plant']['poc_voltage_kv']:g} kV, "
-                   f"case table '{table}'")
+    app.PrintPlain(f"  POC {cfg['plant']['poc_voltage_kv']:g} kV, case table '{table}'")
     app.PrintPlain(f"  Cases: {n_rfg} RfG, {n_six} six-point, {n_sw} sweep points\n")
 
     study = app.GetProjectFolder("study")
@@ -269,6 +348,28 @@ def _run(app):
             except Exception as exc:
                 app.PrintWarn(f"    scenario not saved: {exc}")
         sc.Deactivate()
+
+    # --- Step 1: Pmax --------------------------------------------------------
+    pmax_info = {"mode": "given", "pmax_mw": pl.pmax}
+    if pl.pmax is None:
+        if SETUP_ONLY:
+            raise RuntimeError("SETUP_ONLY needs a value in plant.pmax_mw (no search).")
+        app.PrintPlain("  Step 1: Pmax search (highest Pmax at which every RfG case passes)")
+        sc, scen = new_case("EON Pmax search")
+        try:
+            pmax, limiting, log, note = pl.search_pmax(
+                [c for c in cases if c["group"] == "rfg"], app.PrintPlain)
+        finally:
+            close_case(sc, scen)
+        pl.pmax = pmax
+        pmax_info = {"mode": "determined", "pmax_mw": pmax, "limiting_case": limiting,
+                     "note": note, "tol_mw": (cfg.get("pmax_search") or {}).get("tol_mw", 0.1),
+                     "log": [{"pmax_mw": p, "pass": ok, "fail": w} for p, ok, w in log]}
+        app.PrintPlain(f"\n  Pmax = {pmax:.2f} MW" + (f"   (limiting: {limiting})" if limiting else
+                                                       f"   ({note})") + "\n")
+    else:
+        app.PrintPlain(f"  Pmax = {pl.pmax:g} MW (given in eon_config.yaml, checked)\n")
+    app.PrintPlain(f"  Step 2: cases at Pmax = {pl.pmax:.2f} MW")
 
     rows = []
     for case in [c for c in cases if c["group"] in ("rfg", "six")]:
@@ -316,7 +417,8 @@ def _run(app):
         w.writerows(rows)
     manifest = {
         "run_tag": tag, "created": datetime.now().isoformat(timespec="seconds"),
-        "project": cfg.get("project"), "plant": cfg["plant"],
+        "project": cfg.get("project"), "plant": dict(cfg["plant"], pmax_mw=pl.pmax),
+        "pmax": pmax_info,
         "requirements_file": cfg["requirements"]["file"], "case_table": table,
         "requirements": req, "reactive_power": cfg["reactive_power"],
         "elements": cfg["elements"], "qsetp_sign": QSETP_SIGN,

@@ -291,3 +291,39 @@ def test_p_not_at_setpoint_flagged():
          "unit_loading_max_pct": 80.0}
     e = e2.evaluate(r, man)
     assert e["result"] == "FAIL" and any("Secondary Control" in f for f in e["flags"])
+
+
+# ==============================================================================
+# Pmax search
+# ==============================================================================
+
+def test_pmax_search_finds_highest_passing_pmax(monkeypatch):
+    """Converter rating S = 200 MVA. Binding: case 7 (U 1.1 pu, P 100 %, Q 0, no
+    P reduction allowed) needs P = Pmax <= S; the full-Q cases may reduce P
+    (footnotes) and fit. So Pmax = 200 MW within the search step."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 200.0)
+    ns, app = load_eon1(), FakePF()
+    app.inv.sgn, app.inv.ngnum = 250.0, 1
+    pl = plant(ns, app)
+    pl.cfg = cfg()
+    pl.cfg["pmax_search"] = {"min_mw": None, "max_mw": None, "tol_mw": 0.1}
+    pl.pmax = None
+    rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    lines = []
+    pmax, limiting, log, note = pl.search_pmax(rfg, lines.append)
+    assert 199.8 <= pmax <= 200.0 + 1e-9
+    assert limiting.startswith("C07") and note is None
+    assert log[0][0] == 250.0 and not log[0][1]          # upper bound = unit rating
+    assert log[1][0] == 125.0 and log[1][1]              # lower bound = half
+    assert all(ok == (p <= 200.0 + 1e-9) for p, ok, _ in log)
+
+
+def test_pmax_search_fails_below_bracket(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 50.0)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.cfg = cfg()
+    pl.cfg["pmax_search"] = {"min_mw": 100.0, "max_mw": 200.0}
+    rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    with pytest.raises(RuntimeError, match="fail even at Pmax"):
+        pl.search_pmax(rfg, lambda s: None)
