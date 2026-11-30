@@ -54,7 +54,7 @@ The cases are:
 
 The six-point procedure and the capability sweeps are optional (`six_point`, `sweeps`).
 
-Transformer taps are used as set in the base case. Set them there, for example +2 steps when the
+Transformer taps are used as set in the base case, or set per case from `elements.tap_positions`, absolute or relative to neutral, e.g. `{"*2.5 MVA Tx": "+2"}`. Before any case, a check at PCC 1.10 / 0.85 pu with almost no P stops the run if the inverter terminals are already outside their band, because no Pmax can pass then. Set them there, for example +2 steps when the
 LV terminal voltages are too high at nominal tap.
 
 Units are read from PowerFactory (`GetAttributeUnit`), so projects set to kW / kvar / kVA work too.

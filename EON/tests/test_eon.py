@@ -454,3 +454,39 @@ def test_inverter_pattern_as_single_name():
     assert ec.generating_units(app, "inv") == [app.inv]
     assert ec.generating_units(app, "INV*") == [app.inv]
     assert ec.generating_units(app, "TS1-A PV1") == []
+
+
+def test_check_stops_when_terminal_voltage_out_of_band_at_no_load(monkeypatch):
+    """Ridderkerk at nominal tap: 1.10 pu at the PCC gives 1.155 pu at the
+    inverters even with no P: the check stops and points to the taps."""
+    monkeypatch.setattr(sys.modules[__name__], "DU_TERM", 0.055)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    lines = []
+    with pytest.raises(RuntimeError, match="taps"):
+        pl.check_controls(PMAX, lines.append)
+    assert any("PCC 1.10 pu" in l and "1.155" in l for l in lines)
+
+
+class Tr(Obj):
+    def GetClassName(self):
+        return "ElmTr2"
+
+
+def test_apply_taps():
+    ns, app = load_eon1(), FakePF()
+    t1, t2 = Tr("Peterselieweg 2.5 MVA Tx", nntap=0), Tr("Bieslookweg 2.5 MVA Tx", nntap=0)
+    app.GetCalcRelevantObjects = lambda pat: [t1, t2] if pat == "*.ElmTr2" else (
+        [app.inv] if pat == "*.ElmGenstat" else [])
+    pl = plant(ns, app)
+    pl.cfg = cfg()
+    pl.cfg["elements"]["tap_positions"] = {"*2.5 MVA Tx": 2}
+    done = pl.apply_taps()
+    assert t1.nntap == 2 and t2.nntap == 2 and len(done) == 2
+    t1.typ_id = types.SimpleNamespace(nntap0=3)
+    pl.cfg["elements"]["tap_positions"] = {"Peterselieweg*": "+2"}
+    pl.apply_taps()
+    assert t1.nntap == 5                       # neutral 3 + 2
+    pl.cfg["elements"]["tap_positions"] = {"nothing*": 1}
+    with pytest.raises(RuntimeError, match="no transformer"):
+        pl.apply_taps()

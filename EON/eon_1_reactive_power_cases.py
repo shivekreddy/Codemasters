@@ -49,6 +49,7 @@
 # ==============================================================================
 
 import csv
+import fnmatch
 import json
 import os
 import sys
@@ -336,6 +337,60 @@ class Plant:
         say(f"    Check: inverter terminal voltage {r1['unit_u_min_pu']:.3f}-"
             f"{r1['unit_u_max_pu']:.3f} pu, Imax {r1['unit_imax_pu']:.2f} pu at "
             f"{0.5 * p_ref:.3f} MW: results read")
+        # The highest and lowest PCC voltage of the cases at almost no P and Q:
+        # if the inverter terminals are already outside their band, no Pmax
+        # can pass (transformer ratio / tap position, e.g. 23/0.42 kV at
+        # nominal tap with 0.4 kV inverters: 1.10 pu at the PCC -> 1.155 pu)
+        self.pmax = p_ref
+        try:
+            for u_pcc in (1.10, 0.85):
+                rr = self._run_point({"u": u_pcc, "q_target": 0.0}, 0.01)
+                if not rr.get("converged") or rr.get("unit_u_max_pu") is None:
+                    continue
+                v = self.inverter_violation(dict(rr, unit_imax_pu=None))
+                say(f"    Check: PCC {u_pcc:.2f} pu, P ~0, Q 0 -> inverter terminal voltage "
+                    f"{rr['unit_u_min_pu']:.3f}-{rr['unit_u_max_pu']:.3f} pu")
+                if v:
+                    raise RuntimeError(
+                        f"At a PCC voltage of {u_pcc:.2f} pu with almost no P and Q, {v}: "
+                        "no Pmax can pass the cases at this voltage. The transformer taps put "
+                        "the inverter terminals outside their band (e.g. a 23/0.42 kV "
+                        "transformer at nominal tap with 0.4 kV inverters). Set the taps in "
+                        "the base case or in eon_config.yaml (elements.tap_positions), e.g. "
+                        "two positions above nominal as in the Ridderkerk memo.")
+        finally:
+            self.pmax = save
+
+    def apply_taps(self, say=None):
+        """elements.tap_positions {transformer name or pattern: tap position}:
+        written into the active case (its scenario). Returns the transformers set."""
+        tp = self.cfg["elements"].get("tap_positions") or {}
+        done = []
+        for pat, pos in tp.items():
+            hits = [t for cls in ("ElmTr2", "ElmTr3")
+                    for t in self.app.GetCalcRelevantObjects(f"*.{cls}") or []
+                    if fnmatch.fnmatchcase(t.loc_name.lower(), str(pat).lower())]
+            if not hits:
+                raise RuntimeError(f"elements.tap_positions: no transformer matches '{pat}'.")
+            for t in hits:
+                val = pos
+                if isinstance(pos, str) and pos.strip()[:1] in "+-":
+                    # relative to the neutral tap of the type (TypTr2.nntap0 / TypTr3.n3tp0_h)
+                    typ = getattr(t, "typ_id", None)
+                    neutral = getattr(typ, "nntap0" if t.GetClassName() == "ElmTr2"
+                                      else "n3tp0_h", None) if typ is not None else None
+                    if neutral is None:
+                        raise RuntimeError(f"tap_positions '{pat}': neutral tap of "
+                                           f"{t.loc_name} not found; give an absolute position.")
+                    val = int(neutral) + int(pos)
+                if t.GetClassName() == "ElmTr2":
+                    t.nntap = int(val)
+                else:
+                    t.n3tap_h = int(val)
+                done.append(f"{t.loc_name} = {int(val)}")
+        if done and say:
+            say("    Taps set: " + ", ".join(done))
+        return done
 
     def unit_rating_mw(self):
         """Installed capacity: plant.installed_mw, else the sum of the in-service
@@ -480,6 +535,8 @@ def _run(app):
         sc.Activate()
         if scen is not None:
             scen.Activate()
+        pl.apply_taps(app.PrintPlain if name.startswith("EON Pmax") or name == "EON checks"
+                      else None)
         return sc, scen
 
     def close_case(sc, scen):

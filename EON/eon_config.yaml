@@ -60,6 +60,11 @@ elements:
   # every in-service ElmGenstat / ElmPvsys / ElmSym in the model. Only to
   # leave units out: a name or a list of names / patterns, e.g. ["TS1-A*"]
   inverters:     null
+  # Transformer tap positions written into every case: {name or pattern: tap},
+  # absolute (e.g. 5) or relative to the neutral tap of the type ("+2").
+  # Ridderkerk: {"*2.5 MVA Tx": "+2"} (two positions above nominal so the
+  # inverter terminals stay within their band). {} = taps as in the base case.
+  tap_positions: {}
 
 # ------------------------------------------------------------------------------
 # FOLDERS
