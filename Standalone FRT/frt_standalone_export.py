@@ -41,7 +41,7 @@ import powerfactory
 # ------------------------------------------------------------------------------
 # Folder to write to (created if missing). The export goes into a subfolder
 # EXPORT_NAME (None = the name of CASE_FOLDER, or "FRT export").
-OUTPUT_DIR = r"C:\Users\SHIRED\Downloads\FRT standalone"
+OUTPUT_DIR = r"C:\Users\SHIRED\OneDrive - DNV\Projects\10512392 - NNWZ - GCC PV type D\HVC\Simulation Results\FRT - Ramp Rate"
 EXPORT_NAME = None
 
 # Folder under Study Cases holding the FRT cases (searched in all subfolders),
@@ -54,7 +54,7 @@ CASES = None
 # POC: busbar (ElmTerm, voltages) and the branch for P, Q and currents
 # (ElmCoup breaker, or a line / transformer), exact loc_name.
 POC_BUSBAR = "TenneT HV Station"
-POC_BRANCH = "POC Breaker"
+POC_BRANCH = "NAP_Anschluss"
 
 # Generating unit terminals: one entry per plant, (GU busbar ElmTerm,
 # representative inverter ElmGenstat / ElmPvsys / ElmSym). One plant ->
@@ -65,7 +65,7 @@ PLANTS = [
 
 # Names in the CSV column headers (the check shows the plant name from these).
 POC_NAME = "POC"
-PLANT_NAMES = ["Inverter"]          # one per plant, e.g. ["HVC", "Novar"]
+PLANT_NAMES = ["HVC"]          # one per plant, e.g. ["HVC", "Novar"]
 
 # Study case name -> "FRT <n>PH <Uret> <Q>", for names the script cannot read,
 # e.g. {"Case 7": "FRT 3PH 0.2 Qmax"}
