@@ -109,11 +109,17 @@ reactive_power:
   six_point_p:  [0.15, 0.40, 0.80]
   six_point_u:  1.00
 
-  # Capability sweeps for the U-Q / P-Q diagrams (information only)
+  # Capability for the report figures: the highest Q per direction with every
+  # inverter limit held (bisection on the Q requested, up to sweep_q_request)
+  #   sweeps          the capability line in the U-Q/Pmax and P-Q/Pmax overviews
+  #   case_capability the capability bar in each case plot (about 16 extra load
+  #                   flows per case)
   sweeps:            false
+  case_capability:   false
   sweep_pq_p:        [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]   # at U = 1.0 pu
-  sweep_uq_u:        [0.90, 0.925, 0.95, 0.975, 1.00, 1.025, 1.05, 1.075, 1.10] # at P = Pmax
-  sweep_q_request:   0.45     # Q requested beyond the requirement [pu of Pmax]
+  sweep_uq_u:        [0.85, 0.875, 0.90, 0.925, 0.95, 0.975, 1.00, 1.025, 1.05, 1.075, 1.10] # at P = Pmax
+  sweep_q_request:   0.45     # upper end of the Q search [pu of Pmax]
+  capability_iter:   7        # bisection steps (0.45 / 2^7 = 0.004 Pmax)
 
   # Load flow loop
   u_tol_pu:          0.001    # POC voltage reached within this

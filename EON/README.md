@@ -68,7 +68,7 @@ Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to det
 |---|---|---|
 | RfG cases | 13 for a PPM type B, C, D < 300 kV (12 for a PPM type D ≥ 300 kV) | The case table of §4.2.8 "Additional simulations for PPM and OPPM". |
 | Six-point | Low / medium / high P × max leading / lagging | The §4.2.8 procedure. Set the P values to the site test points (`six_point_p`). |
-| Sweeps | P-Q at 1.0 pu, U-Q at Pmax | Information only, for the diagrams. Q is requested beyond the requirement, so the plant delivers its limit. |
+| Sweeps | P-Q at 1.0 pu, U-Q at Pmax | The capability line in the report figures: per point, the highest Q in each direction with every inverter limit held (bisection on the Q requested, up to `sweep_q_request`). |
 
 - Q sign: positive is lagging (supplied), negative is leading (absorbed), as in the compliance document.
 - "Max lagging / leading" is the required Q/Pmax: the smaller of the U-Q/Pmax profile (sub 1, 2) and the P-Q/Pmax profile (sub 5, 6). At 15 % P, for example, this is 0.2475.
@@ -93,6 +93,9 @@ The cases are:
 - case 13, run twice: 13A (Q = 0) and 13B (Q max lagging).
 
 The six-point procedure and the capability sweeps are optional (`six_point`, `sweeps`).
+With `case_capability: true`, each case also records the Q range reachable at its
+voltage and P with every inverter limit held (about 16 extra load flows per case), shown
+as the capability bar in the case plots.
 
 Transformer taps are used as set in the base case, or set per case from `elements.tap_positions`, absolute or relative to neutral, e.g. `{"*2.5 MVA Tx": "+2"}`. Before any case, a check at PCC 1.10 / 0.85 pu with almost no P stops the run if the inverter terminals are already outside their band, because no Pmax can pass then. Set them there, for example +2 steps when the
 LV terminal voltages are too high at nominal tap.
@@ -156,9 +159,21 @@ Set these in the base case's ComLdf before you run the script:
 Run it from PowerFactory (ComPython, no settings), or from the command line:
 `python eon_2_reactive_power_check.py [<run folder>] [--out <xlsx>]`.
 
-It writes `<root>\EON Results\<EON run>\eon_reactive_power.xlsx`:
-- Summary first, with fails in red.
-- RfG cases, Six-point, Sweeps, Diagrams (U-Q/Pmax and P-Q/Pmax with the required profiles) and info.
+It writes `<root>\EON Results\<EON run>\`:
+- `eon_reactive_power.xlsx`:
+  - Summary first, with fails in red;
+  - RfG cases, Six-point, Sweeps, Diagrams, Case plots and info.
+- Report figures:
+  - `fig_uq_overview.png`: U-Q/Pmax at maximum capacity, with the required area, every case (required Q and result) and the capability line from the sweeps;
+  - `fig_pq_overview.png`: the same at U = 1.0 pu.
+- `case plots\case_<id>.png`, one per case, for the appendices. Each has three panels:
+  - U-Q/Pmax at the case voltage;
+  - P-Q/Pmax at the case P;
+  - a table of the inverter results against their limits, with the limiting quantity in bold.
+
+The case table has a **Limiting quantity** column: the inverter quantity closest to its limit and
+its margin, e.g. "Umax, margin 0.0005 pu (sets Pmax)". Where a footnote allowed a P reduction it
+gives the P reached instead, because those cases run at their limit by design.
 
 Pass criteria for each case:
 

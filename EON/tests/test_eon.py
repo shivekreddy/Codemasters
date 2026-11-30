@@ -300,7 +300,8 @@ def test_check_all_pass_with_sufficient_rating(tmp_path):
     import openpyxl
     wb = openpyxl.load_workbook(out)
     assert wb.sheetnames[0] == "Summary" and "RfG cases" in wb.sheetnames
-    assert os.path.isfile(os.path.join(str(tmp_path), "uq_diagram.png"))
+    assert os.path.isfile(os.path.join(str(tmp_path), "fig_uq_overview.png"))
+    assert os.path.isfile(os.path.join(str(tmp_path), "case plots", "case_C07.png"))
 
 
 def test_check_fails_with_small_rating(tmp_path):
@@ -526,7 +527,7 @@ def test_inverter_s_from_model_rating_is_binding():
         row[k] = None if row.get(k) in (None, "") else float(row[k])
     row.update(converged=True, p_reduced=False)
     e = e2.evaluate(row, man)
-    assert e["result"] == "FAIL" and not e["checks"]["Smax"] and e["binding"] == "S"
+    assert e["result"] == "FAIL" and not e["checks"]["Smax"] and e["binding"] == "Smax"
 
 
 def test_q_one_sided_at_solver_accuracy():
@@ -547,3 +548,20 @@ def test_pmax_text_bracket_contracted_voltage_limited():
                     "voltage_limited": True, "upper_bound_mw": 2.99}}
     t = e2.pmax_text(man)
     assert "first fail 0.952" in t and "NOT met" in t and "VOLTAGE-LIMITED" in t
+
+
+def test_capability_stops_at_inverter_limit():
+    """Leading capability at full P: with the converter's own Q limit it is the
+    plant Q limit; with an inverter current limit of 0.99 pu it stops at Imax."""
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.qsign = 1
+    case = {"id": "C01", "name": "C01", "u": 1.0, "p": 1.0, "q_mode": "max_leading", "q_target": 0.0}
+    q_cap = math.sqrt(SMAX ** 2 - PMAX ** 2)
+    q, stop, r = pl.capability(case, 1.0, -1)
+    assert q == pytest.approx(-q_cap, rel=1e-6) and stop.startswith("Q limit")
+    pl.imax = 0.99
+    q, stop, r = pl.capability(case, 1.0, -1)
+    assert stop == "Imax" and r["unit_imax_pu"] <= 0.99 + 1e-6
+    q_lim = math.sqrt((0.99 * SMAX) ** 2 - PMAX ** 2)
+    assert q_lim - 0.45 * PMAX / 2 ** 7 <= -q <= q_lim + 1e-6

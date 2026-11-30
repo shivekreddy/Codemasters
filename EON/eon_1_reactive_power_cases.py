@@ -84,6 +84,7 @@ FIELDS = ["id", "group", "case", "name", "u_target", "p_target", "q_mode",
           "xnet_usetp", "p_final_pu", "p_reduced", "p_search_steps",
           "unit_imax_pu", "unit_smax_pu", "unit_smax_name", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
           "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units",
+          "cap_lead_mvar", "cap_lag_mvar", "cap_lead_limit", "cap_lag_limit",
           "taps", "flags"]
 
 
@@ -277,6 +278,59 @@ class Plant:
         if r.get("unit_smax_pu") is not None and r["unit_smax_pu"] > smax + 1e-6:
             return f"inverter Smax {r['unit_smax_pu']:.3f} pu > {smax:g} ({r.get('unit_smax_name')})"
         return None
+
+    def limit_reached(self, case, p_pu, r):
+        """Short name of the first limit reached at this point, or None:
+        Umax / Umin / Imax / Smax at the inverters, P not held, U not reached."""
+        if not r.get("converged") or r.get("p_poc_mw") is None:
+            return "not converged"
+        if abs(r["u_poc"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
+            return "U at the POC not reached"
+        if abs(r["p_poc_mw"] - p_pu * self.pmax) > float(self.rp.get("p_tol_frac_pmax", 0.001)) * self.pmax:
+            return "P not held"
+        v = self.inverter_violation(r)
+        if v:
+            return v.split()[1]                      # "inverter Umax ..." -> "Umax"
+        return None
+
+    def capability(self, case, p_pu, sign):
+        """
+        Highest Q in one direction (sign +1 lagging, -1 leading) at the case
+        voltage and P = p_pu, with every inverter limit held: bisection on the
+        Q requested, from 0 to sweep_q_request x Pmax, capability_iter steps.
+        Returns (Q reached [Mvar] or None, what stops it, results there).
+        """
+        qmax = float(self.rp.get("sweep_q_request", 0.45))
+        trial = lambda q: self.run_point(dict(case, q_target=sign * q), p_pu)
+        r = trial(qmax)
+        lim = self.limit_reached(case, p_pu, r)
+        if lim is None:
+            return r["q_poc_mvar"], "Q limit of the plant / request", r
+        lo, hi, best, stop = 0.0, qmax, None, lim
+        for _ in range(int(self.rp.get("capability_iter", 7))):
+            mid = 0.5 * (lo + hi)
+            r = trial(mid)
+            lim = self.limit_reached(case, p_pu, r)
+            if lim is None:
+                lo, best = mid, r
+            else:
+                hi, stop = mid, lim
+        if best is None:
+            r0 = trial(0.0)
+            if self.limit_reached(case, p_pu, r0) is None:
+                best = r0
+        return (best["q_poc_mvar"] if best else None), stop, best
+
+    def case_capability(self, case, r):
+        """Q range reachable at the case point (U and the P reached), inverter
+        limits held; added to r. The case is then run again at its result."""
+        p_pu = r["p_final_pu"]
+        for sign, key in ((-1, "lead"), (1, "lag")):
+            q, stop, _ = self.capability(case, p_pu, sign)
+            r[f"cap_{key}_mvar"], r[f"cap_{key}_limit"] = q, stop
+        r.update({k: v for k, v in self.run_point(case, p_pu).items()
+                  if k not in ("p_final_pu",)})
+        return r
 
     def run_case(self, case):
         """
@@ -641,6 +695,8 @@ def _run(app):
                 r = {"flags": "setup only"}
             else:
                 r = pl.run_case(case)
+                if pl.rp.get("case_capability", False) and r.get("converged"):
+                    pl.case_capability(case, r)
         except Exception as exc:
             r = {"converged": False, "flags": f"ERROR {exc}"}
         finally:
@@ -657,14 +713,19 @@ def _run(app):
 
     sweeps = [c for c in cases if c["group"].startswith("sweep")]
     if sweeps and not SETUP_ONLY:
-        app.PrintPlain(f"\n  Capability sweeps ({len(sweeps)} load flows) in 'EON sweeps'")
+        app.PrintPlain(f"\n  Capability sweeps ({len(sweeps)} points, inverter limits held) in 'EON sweeps'")
         sc, scen = new_case("EON sweeps")
         try:
             for case in sweeps:
+                # capability with the inverter limits held: the highest Q in the
+                # sweep direction at which no inverter limit is exceeded
                 try:
-                    r = pl.run_point(case, case["p"])
+                    sign = 1 if case["q_target"] > 0 else -1
+                    q, stop, r = pl.capability(case, case["p"], sign)
+                    if r is None:
+                        r = {"converged": False}
                     r.update(p_reduced=False, p_search_steps=0,
-                             flags="" if r.get("converged") else "not converged")
+                             flags=f"stopped by: {stop}")
                 except Exception as exc:
                     r = {"converged": False, "flags": f"ERROR {exc}"}
                 rows.append(row_for(case, r))
