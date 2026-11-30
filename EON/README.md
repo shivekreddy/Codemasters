@@ -8,6 +8,44 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
 §4.2.8 *Reactive power capability simulations*, and Netcode elektriciteit Art. 3.19 sub 1-9
 (PPM). Footnotes come from Art. 3.19 sub 3 and 7 and Art. 3.15 sub 9a.
 
+## Checklist for a new plant
+
+1. **Copy the whole `EON` folder** to the project: `eon_1_reactive_power_cases.py`,
+   `eon_2_reactive_power_check.py`, `eon_common.py`, `eon_config.yaml` and
+   `netherlands_RfG_reactive_power.yaml`. All files must come from the same version.
+2. **`eon_config.yaml`**
+   - **Plant data:**
+     - `plant.poc_voltage_kv` and `plant.module_type`;
+     - `plant.installed_mw`, the upper end of the Pmax search;
+     - `plant.pmax_mw: null`, so Pmax is determined.
+   - **Element names:** `poc_busbar` (PCC), `poc_breaker`, `external_grid`, `station_ctrl`, `pfc_ctrl`, `base_case`.
+   - **Inverters:** `inverters: null` checks all of them. The limits must hold at every inverter.
+   - **Taps:** `tap_positions`. Use `{}` to keep the base case taps, or e.g. `{"*Tx*": "+2"}`, relative to the neutral tap.
+   - **Inverter limits** from the datasheet:
+     - `inverter_u_range_pu`, e.g. `[0.85, 1.10]`;
+     - `inverter_imax_pu`, normally `1.0`.
+   - `inverter_u_decimals: 3` (strict) and `inverter_u_busbars: null`: the voltage is checked at the inverter terminals.
+3. **Base case** (load flow command): "Active Power Control: **According to Secondary Control**",
+   so the power-frequency controller sets P. Also turn on "Consider reactive power limits" and
+   automatic tap adjustment for OLTCs.
+4. **Run eon_1.** The checks at the start show:
+   - the number of inverters found;
+   - whether P at the PCC follows the setpoint;
+   - the inverter terminal voltage at PCC 1.10 and 0.85 pu with no load.
+
+   If one fails, the run stops with the reason, for example the load flow setting or the taps.
+   The station controller's Q sign is detected automatically.
+5. **Run eon_2** for the workbook: Summary, the Table 4-1 layout, the Pmax search, and the diagrams.
+6. **Compare with a reference report.** If the Pmax differs, compare the check lines, the first
+   search lines and the report's results table. Things to check:
+   - where the report read the inverter voltage: at the terminals, or at the LV station busbar (`inverter_u_busbars`);
+   - the tap positions;
+   - the PCC busbar.
+
+   Typical results:
+   - **HVC:** 66.95 MW from the script, 66.7 MW in report 23-0725.
+   - **Ridderkerk Rev D:** 0.95 MW in the memo, read at the ZVK busbars. The inverter terminals are 0.01 pu higher, so the strict check gives about 0.10 MW with +2 taps.
+
 ## Files
 
 ```
