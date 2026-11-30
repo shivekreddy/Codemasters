@@ -294,10 +294,15 @@ class Plant:
         """
         units = ec.generating_units(self.app, self.patterns)
         if not units:
-            raise RuntimeError("No in-service generating units (ElmGenstat / ElmPvsys / ElmSym) "
-                               "found" + (f" matching elements.inverters {self.patterns}"
-                                          if self.patterns else "") + ": the inverter voltage "
-                               "and current limits cannot be checked.")
+            found = ec.all_generating_units(self.app)
+            names = ", ".join(sorted(u.loc_name for u in found)[:15])
+            raise RuntimeError(
+                "No in-service generating units (ElmGenstat / ElmPvsys / ElmSym) found"
+                + (f" matching elements.inverters {self.patterns!r}" if self.patterns else "")
+                + f". In the model: {len(found)} unit(s)"
+                + (f", e.g. {names}" if names else "")
+                + ". Set elements.inverters to null (all units) or to names / patterns "
+                  "of these, e.g. [\"TS1-A*\"].")
         say(f"    Check: {len(units)} generating unit(s) found "
             f"({', '.join(sorted({u.GetClassName() for u in units}))})")
         probe = {"u": 1.0, "q_target": 0.0}

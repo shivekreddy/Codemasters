@@ -446,3 +446,11 @@ def test_p_above_setpoint_fails_case():
     case = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C03"]
     r = pl.run_point(case, case["p"])
     assert not pl.acceptable(case, r)
+
+
+def test_inverter_pattern_as_single_name():
+    """elements.inverters given as one name (not a list) still matches."""
+    app = FakePF()
+    assert ec.generating_units(app, "inv") == [app.inv]
+    assert ec.generating_units(app, "INV*") == [app.inv]
+    assert ec.generating_units(app, "TS1-A PV1") == []

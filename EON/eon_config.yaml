@@ -55,9 +55,10 @@ elements:
   external_grid: "TenneT Network"               # ElmXnet: its voltage setpoint sets U at the POC
   station_ctrl:  "Station Control"              # ElmStactrl: Q setpoint at the POC (qsetp)
   pfc_ctrl:      "Power-Frequency Controller"   # ElmSecctrl: P setpoint at the POC (psetp)
-  # Generating units checked for loading and terminal voltage:
-  # null = every in-service ElmGenstat / ElmPvsys / ElmSym in the model,
-  # or a list of loc_name patterns, e.g. ["TS1-A*", "TS2-B*"]
+  # Generating units checked for loading and terminal voltage: ALL inverters
+  # of the plant (the limits must hold at every one), so normally null =
+  # every in-service ElmGenstat / ElmPvsys / ElmSym in the model. Only to
+  # leave units out: a name or a list of names / patterns, e.g. ["TS1-A*"]
   inverters:     null
 
 # ------------------------------------------------------------------------------

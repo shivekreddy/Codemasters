@@ -243,8 +243,16 @@ def find_element(app, pf_class: str, loc_name: str, required: bool = True):
     return hit
 
 
+def all_generating_units(app) -> list:
+    """Every in-service ElmGenstat / ElmPvsys / ElmSym."""
+    return generating_units(app, None)
+
+
 def generating_units(app, patterns=None) -> list:
-    """In-service ElmGenstat / ElmPvsys / ElmSym, optionally filtered by loc_name patterns."""
+    """In-service ElmGenstat / ElmPvsys / ElmSym, optionally filtered by loc_name
+    patterns (a name or a list of names, * and ? allowed, case-insensitive)."""
+    if isinstance(patterns, str):
+        patterns = [patterns]
     units = []
     for cls in ("ElmGenstat", "ElmPvsys", "ElmSym"):
         for o in app.GetCalcRelevantObjects(f"*.{cls}") or []:
