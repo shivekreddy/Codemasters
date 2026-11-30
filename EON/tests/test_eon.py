@@ -36,13 +36,14 @@ def cfg(**rp):
                          "external_grid": "Grid", "station_ctrl": "SC", "pfc_ctrl": "PFC",
                          "inverters": None},
             "paths": {"root": "/tmp/unused"},
-            "reactive_power": {"six_point_p": [0.15, 0.40, 0.80], "six_point_u": 1.0,
+            "reactive_power": {"reference_case": True, "split_case_13": True,
+                               "six_point": True, "six_point_p": [0.15, 0.40, 0.80], "six_point_u": 1.0,
                                "sweeps": True, "sweep_pq_p": [0.0, 0.5, 1.0],
                                "sweep_uq_u": [0.9, 1.0, 1.1], "sweep_q_request": 0.45,
                                "u_tol_pu": 0.001, "u_max_iter": 15, "p_search_min": 0.5,
                                "p_search_iter": 8, "q_tol_frac_pmax": 0.01,
-                               "p_tol_frac_pmax": 0.005, "loading_max_pct": 100.0,
-                               "unit_u_range_pu": [0.9, 1.1]}}
+                               "p_tol_frac_pmax": 0.005,
+                               "inverter_u_range_pu": [0.85, 1.10], "inverter_imax_pu": 1.0}}
     base["reactive_power"].update(rp)
     return base
 
@@ -72,19 +73,25 @@ def test_case_table_selection():
     assert ec.case_table_name(c, REQ) == "ppm_ge_300kV"
 
 
-def test_thirteen_rfg_cases():
+def test_rfg_cases_reference_and_case_13_split():
     cases = ec.case_list(cfg(), REQ, "ppm_lt_300kV")
     rfg = [c for c in cases if c["group"] == "rfg"]
-    assert len(rfg) == 13
-    t = {c["case"]: c for c in rfg}
-    assert t[1]["q_target"] == pytest.approx(-0.33) and t[1]["p_min"] == 0.93
-    assert t[2]["q_target"] == pytest.approx(0.33)
-    assert t[6]["u"] == 1.10 and t[6]["q_target"] == pytest.approx(-0.33)
-    assert t[7]["q_target"] == 0.0 and not t[7]["p_reduction_allowed"]
-    assert t[9]["footnote"] == "2" and t[9]["p_min"] is None and t[9]["p_reduction_allowed"]
-    assert t[11]["q_mode"] == "min_0.2_lagging" and t[11]["q_target"] == pytest.approx(0.33)
-    assert t[13]["p_min"] == 0.80 and t[13]["q_mode"] == "none"
-    assert t[3]["q_target"] == pytest.approx(-0.33) and t[3]["p"] == 0.2
+    t = {c["id"]: c for c in rfg}
+    assert [c["id"] for c in rfg] == ["N"] + [f"C{k:02d}" for k in range(1, 13)] + ["C13A", "C13B"]
+    assert t["N"]["u"] == 1.0 and t["N"]["p"] == 1.0 and t["N"]["q_mode"] == "zero"
+    assert t["C01"]["q_target"] == pytest.approx(-0.33) and t["C01"]["p_min"] == 0.93
+    assert t["C02"]["q_target"] == pytest.approx(0.33)
+    assert t["C06"]["u"] == 1.10 and t["C06"]["q_target"] == pytest.approx(-0.33)
+    assert t["C07"]["q_target"] == 0.0 and not t["C07"]["p_reduction_allowed"]
+    assert t["C09"]["footnote"] == "2" and t["C09"]["p_min"] is None and t["C09"]["p_reduction_allowed"]
+    assert t["C11"]["q_mode"] == "min_0.2_lagging" and t["C11"]["q_target"] == pytest.approx(0.33)
+    assert t["C13A"]["p_min"] == 0.80 and t["C13A"]["q_target"] == 0.0
+    assert t["C13B"]["q_mode"] == "none_lagging" and t["C13B"]["q_target"] == pytest.approx(0.33)
+    assert t["C03"]["q_target"] == pytest.approx(-0.33) and t["C03"]["p"] == 0.2
+    # the plain grid code table: 13 cases
+    plain = ec.case_list(cfg(reference_case=False, split_case_13=False, six_point=False,
+                             sweeps=False), REQ, "ppm_lt_300kV")
+    assert len(plain) == 13
 
 
 def test_six_points_and_range_check():
@@ -103,6 +110,8 @@ def test_six_points_and_range_check():
 
 SMAX = 1.06 * PMAX          # converter rating: P = 1.0 and Q = 0.33 do NOT fit (sqrt(1.1089) = 1.053)
 X_GRID = 0.05               # dU [pu] per Pmax of Q at the POC
+DU_TERM = 0.0               # inverter terminal voltage above the POC voltage [pu] ...
+KU_P = 0.0                  # ... plus this per MW exported (voltage rise, as Ridderkerk)
 
 
 class Obj:
@@ -116,29 +125,37 @@ class Obj:
             return self.res[k]
         raise AttributeError(k)
 
+    def GetAttributeUnit(self, k):
+        return getattr(self, "units", {}).get(k, "")
+
 
 class FakePF:
     """Load flow: P and Q at the POC follow the setpoints within the converter
     rating (Q priority, P curtailed only by the setpoint); U at the POC =
     external grid setpoint + X_GRID x Q/Pmax."""
 
-    def __init__(self):
+    def __init__(self, kw=False):
+        self.k = 1e-3 if kw else 1.0          # project in kW / kvar: setpoints and results
         self.bb, self.brk = Obj("POC"), Obj("BRK")
         self.xnet = Obj("Grid", usetp=1.0)
         self.sc, self.pfc = Obj("SC", qsetp=0.0), Obj("PFC", psetp=0.0)
         self.inv = Obj("INV")
+        if kw:
+            self.pfc.units, self.sc.units = {"psetp": "kW"}, {"qsetp": "kvar"}
+            self.brk.units = {"m:Psum:bus1": "kW", "m:Qsum:bus1": "kvar"}
         self.ldf = types.SimpleNamespace(Execute=self.solve)
         self.n_lf = 0
 
     def solve(self):
         self.n_lf += 1
-        p, q = self.pfc.psetp, self.sc.qsetp
+        p, q = self.pfc.psetp * self.k, self.sc.qsetp * self.k
         q_cap = math.sqrt(max(SMAX ** 2 - p ** 2, 0.0))
         q = max(-q_cap, min(q_cap, q))
         s = math.hypot(p, q)
         self.bb.res["m:u"] = self.xnet.usetp + X_GRID * q / PMAX
-        self.brk.res.update({"m:Psum:bus1": -p, "m:Qsum:bus1": -q})     # load oriented
-        self.inv.res.update({"c:loading": s / SMAX * 100.0, "m:u1:bus1": self.bb.res["m:u"] + 0.02})
+        self.brk.res.update({"m:Psum:bus1": -p / self.k, "m:Qsum:bus1": -q / self.k})  # load oriented
+        self.inv.res.update({"c:loading": s / SMAX * 100.0,
+                             "m:u1:bus1": self.bb.res["m:u"] + DU_TERM + KU_P * p})
         return 0
 
     # PowerFactory application API used by eon_1 / eon_common
@@ -169,6 +186,11 @@ def plant(ns, app):
     pl.app, pl.cfg, pl.rp, pl.pmax = app, cfg(), cfg()["reactive_power"], PMAX
     pl.poc_bb, pl.poc_brk, pl.xnet, pl.sc, pl.pfc = app.bb, app.brk, app.xnet, app.sc, app.pfc
     pl.patterns, pl.orientation = None, None
+    pl.f_psetp = ns["to_mega"](app.pfc, "psetp")
+    pl.f_qsetp = ns["to_mega"](app.sc, "qsetp")
+    pl.f_p = ns["to_mega"](app.brk, "m:Psum:bus1")
+    pl.f_q = ns["to_mega"](app.brk, "m:Qsum:bus1")
+    pl.u_band, pl.imax = [0.85, 1.10], 1.0
     return pl
 
 
@@ -224,11 +246,7 @@ import eon_2_reactive_power_check as e2                          # noqa: E402
 
 
 def write_run(folder, rows, cases):
-    fields = ["id", "group", "case", "name", "u_target", "p_target", "q_mode", "q_target_pu",
-              "footnote", "p_min_allowed", "converged", "u_poc", "p_poc_mw", "q_poc_mvar",
-              "p_setpoint_mw", "q_setpoint_mvar", "xnet_usetp", "p_final_pu", "p_reduced",
-              "p_search_steps", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
-              "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units", "taps", "flags"]
+    fields = load_eon1()["FIELDS"]
     with open(os.path.join(folder, "eon_cases.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
@@ -279,7 +297,7 @@ def test_check_fails_with_small_rating(tmp_path):
     res = {r["id"]: e2.evaluate(r, man) for r in rr if r["group"] == "rfg"}
     assert res["C02"]["result"] == "FAIL" and not res["C02"]["checks"]["Q"]
     # full P alone overloads a 0.95 Pmax converter: fails on unit loading
-    assert res["C07"]["result"] == "FAIL" and not res["C07"]["checks"]["loading"]
+    assert res["C07"]["result"] == "FAIL" and not res["C07"]["checks"]["Imax"]
     assert res["C03"]["result"] == "PASS"            # 20 % P with 0.33 Q fits
 
 
@@ -314,7 +332,7 @@ def test_pmax_search_finds_highest_passing_pmax(monkeypatch):
     assert 199.8 <= pmax <= 200.0 + 1e-9
     assert limiting.startswith("C07") and note is None
     assert log[0][0] == 250.0 and not log[0][1]          # upper bound = unit rating
-    assert log[1][0] == 125.0 and log[1][1]              # lower bound = half
+    assert log[1][0] == 12.5 and log[1][1]               # lower bound = 5 % of the upper
     assert all(ok == (p <= 200.0 + 1e-9) for p, ok, _ in log)
 
 
@@ -327,3 +345,36 @@ def test_pmax_search_fails_below_bracket(monkeypatch):
     rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
     with pytest.raises(RuntimeError, match="fail even at Pmax"):
         pl.search_pmax(rfg, lambda s: None)
+
+
+def test_units_kw_project():
+    """Project in kW / kvar: setpoints written and results read in MW / Mvar."""
+    ns, app = load_eon1(), FakePF(kw=True)
+    pl = plant(ns, app)
+    case = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C02"]
+    r = pl.run_case(case)
+    assert app.pfc.psetp == pytest.approx(PMAX * 1000)            # kW in the model
+    assert r["p_poc_mw"] == pytest.approx(PMAX) and r["q_poc_mvar"] == pytest.approx(0.33 * PMAX)
+
+
+def test_pmax_limited_by_inverter_terminal_voltage(monkeypatch):
+    """As Ridderkerk PV (DNV memo Rev D): 2.99 MW installed, the inverter
+    terminal voltage rises with the exported P; at U_PCC = 1.10 pu it reaches
+    the inverter limit 1.10 pu at 0.95 MW. Case 6 (footnote 1) may reduce P;
+    case 7 (Q = 0, no reduction) sets Pmax = 0.95 MW."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 3.25)
+    monkeypatch.setattr(sys.modules[__name__], "DU_TERM", -0.02)
+    monkeypatch.setattr(sys.modules[__name__], "KU_P", 0.02 / 0.95)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.cfg = cfg()
+    pl.cfg["plant"]["installed_mw"] = 2.99
+    pl.cfg["pmax_search"] = {"tol_mw": 0.001}
+    pl.pmax = None
+    pl.u_band = [0.80, 1.10]          # lower limit not binding in this fake
+    rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    pmax, limiting, log, note = pl.search_pmax(rfg, lambda s: None)
+    # 1.10 pu reached at 0.95 MW; the limit is applied with 0.5 mV tolerance
+    # (1.10 shown as 1.10 passes) and U_PCC within +/-0.001 pu: 0.95-0.975 MW
+    assert 0.95 - 0.002 <= pmax <= 0.975
+    assert limiting.startswith("C07") and "Umax" in limiting

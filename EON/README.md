@@ -33,26 +33,50 @@ Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to det
 - Q sign: positive is lagging (supplied), negative is leading (absorbed), as in the compliance document.
 - "Max lagging / leading" is the required Q/Pmax: the smaller of the U-Q/Pmax profile (sub 1, 2) and the P-Q/Pmax profile (sub 5, 6). At 15 % P, for example, this is 0.2475.
 
+## Method (as the DNV reactive power capability memos, e.g. Ridderkerk PV Rev D)
+
+Per case, the script sets:
+- the setpoints of the P and Q controllers at the PCC (Pinv, Qinv);
+- the PCC voltage (Upcc), through the external grid.
+
+The results recorded are:
+- at the PCC: P and Q, in MW / Mvar and in pu of Pmax;
+- at the inverters: the lowest and highest terminal voltage (Umin, Umax) and the highest current (Imax).
+
+A case **fulfils the requirement** when:
+- the PCC values meet the RfG requirement; **and**
+- every inverter stays within its terminal voltage band (`inverter_u_range_pu`, e.g. 0.85-1.10 pu for the SUN2000-115KTL) and current limit (`inverter_imax_pu`).
+
+The cases are:
+- the reference case N (U 1.0, P 100 %, Q 0);
+- the RfG case table;
+- case 13, run twice: 13A (Q = 0) and 13B (Q max lagging).
+
+The six-point procedure and the capability sweeps are optional (`six_point`, `sweeps`).
+
+Transformer taps are used as set in the base case. Set them there, for example +2 steps when the
+LV terminal voltages are too high at nominal tap.
+
+Units are read from PowerFactory (`GetAttributeUnit`), so projects set to kW / kvar / kVA work too.
+
 ## Step 1: Pmax (maximum capacity at the POC)
 
-With `plant.pmax_mw: null`, eon_1 **finds Pmax**: the highest Pmax at which every RfG case passes.
-P and the Q requirement (Q/Pmax 0.33) both scale with Pmax, so it bisects over Pmax. At each Pmax
-it tries, it runs all RfG cases. A case passes when:
+With `plant.pmax_mw: null`, eon_1 **finds Pmax**: the highest Pmax at which every RfG case
+fulfils the requirement. This is the dispatch raised until a limit is reached; at Ridderkerk that
+was the inverter terminal voltage in case 7 (1.10 pu), giving 0.95 MW with 2.99 MW installed.
 
-- the P asked is delivered (or reduced within the footnote's allowance);
-- the required Q is reached;
-- the POC voltage is on target;
-- no generating unit is above `loading_max_pct`.
+P and the Q requirement both scale with Pmax, so the script bisects:
 
-Search settings:
+- **Upper end:** `pmax_search.max_mw`, else `plant.installed_mw`, else the sum of the inverter ratings in the model.
+- **Lower end:** `pmax_search.min_mw`, else 5 % of the upper end, halved while it fails.
+- **Step:** `tol_mw`, else 0.5 % of the upper end.
 
-- **Bracket.** The upper end is `pmax_search.max_mw`; null uses the sum of the in-service unit ratings (sgn × ngnum). The lower end is `pmax_search.min_mw`; null uses half the upper end.
-- **Step.** The search stops at `tol_mw`.
-- **Where it runs.** In a scratch case, "EON Pmax search".
+The search runs in a scratch case, "EON Pmax search". The reference case N is not part of the search.
 
-The result is printed with the **limiting case**: the first case that fails just above Pmax.
-The workbook shows it too, plus a "Pmax search" sheet listing every Pmax tried. With a value in
-`pmax_mw`, that value is used and checked.
+The result is printed with the **limiting case and limit**, for example
+`C07 (U 1.100, P 100 %, zero): inverter Umax 1.101 pu > 1.1`. The workbook shows it too, plus a
+"Pmax search" sheet listing every Pmax tried. With a value in `pmax_mw`, that value is used and
+checked.
 
 ## Step 2: what eon_1 does per case (at that Pmax)
 
@@ -102,10 +126,9 @@ Pass criteria for each case:
 | U | On target. |
 | P | As required (±0.5 % Pmax), or reduced within the footnote's allowance. |
 | Q | Within the requirement (±1 % Pmax). Case 5: \|Q\| ≤ 10 % Pmax. Case 11: Q ≥ 20 % Pmax. |
-| Unit loading | No generating unit above `loading_max_pct`. |
+| Inverters | Umin / Umax within `inverter_u_range_pu`, Imax ≤ `inverter_imax_pu` (Table 4-1 "at inverter"). |
 
-Terminal voltages outside `unit_u_range_pu` are flagged, not failed. The tolerances are project
-values in `eon_config.yaml`.
+The tolerances are project values in `eon_config.yaml`.
 
 ## Tests
 

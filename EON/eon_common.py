@@ -116,7 +116,11 @@ def q_required(req: dict, table: str, module: str, u: float, p: float, direction
 def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     """
     Every load flow case of the study, in run order:
-      group "rfg"   the case table of the grid code (13 cases for PPM < 300 kV)
+      group "rfg"   the case table of the grid code (13 cases for PPM < 300 kV),
+                    with reactive_power.reference_case a reference case "N"
+                    (U 1.0, P 100 %, Q 0) first, and with split_case_13 the
+                    "no requirement" case run twice: A with Q = 0, B with
+                    maximum lagging Q (as in the DNV memos)
       group "six"   the six-point procedure (low / medium / high P, leading / lagging)
       group "sweep" capability sweeps for the diagrams (information only)
     Each case: id, name, group, u, p, q_mode, q_target [pu of Pmax, sign:
@@ -136,18 +140,31 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
             return q_required(req, table, module, u, p, "supply")
         return 0.0                                   # zero, small, none
 
-    for row in req["case_tables"][table]:
+    rows = list(req["case_tables"][table])
+    if rp.get("reference_case", True):
+        rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None, "id": "N"}] + rows
+    for row in rows:
         u, p, mode, fn = float(row["u"]), float(row["p"]), row["q"], row.get("footnote")
         fn = str(fn) if fn is not None else None
         red = req.get("p_reduction", {}).get(fn) if fn else None
-        out.append({"id": f"C{int(row['case']):02d}", "group": "rfg", "case": int(row["case"]),
-                    "name": f"EON C{int(row['case']):02d} U{u:.3f} P{p * 100:.0f} {mode}",
-                    "u": u, "p": p, "q_mode": mode, "q_target": q_target(mode, u, p),
-                    "footnote": fn, "p_reduction_allowed": red is not None,
-                    "p_min": (red or {}).get("min_p")})
+        variants = [("", mode, q_target(mode, u, p))]
+        if mode == "none" and rp.get("split_case_13", True):
+            variants = [("A", "none", 0.0),
+                        ("B", "none_lagging", q_required(req, table, module, u, p, "supply"))]
+        for suffix, m, qt in variants:
+            cid = row.get("id") or f"C{int(row['case']):02d}{suffix}"
+            out.append({"id": cid, "group": "rfg", "case": int(row["case"]),
+                        "name": f"EON {cid} U{u:.3f} P{p * 100:.0f} {m}",
+                        "u": u, "p": p, "q_mode": m, "q_target": qt,
+                        "footnote": fn, "p_reduction_allowed": red is not None,
+                        "p_min": (red or {}).get("min_p")})
+    if not rp.get("six_point", False):
+        rp_six = []
+    else:
+        rp_six = rp.get("six_point_p", [0.15, 0.40, 0.80])
     u6 = float(rp.get("six_point_u", 1.0))
     labels = ("low", "medium", "high")
-    for k, p in enumerate(rp.get("six_point_p", [0.15, 0.40, 0.80])):
+    for k, p in enumerate(rp_six):
         lo, hi = req["six_point_ranges"][labels[k]]
         if not lo - 1e-9 <= float(p) <= hi + 1e-9:
             raise RuntimeError(f"six_point_p {p} is outside the {labels[k]} range "
@@ -159,7 +176,7 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
                         "u": u6, "p": float(p), "q_mode": mode,
                         "q_target": q_target(mode, u6, float(p)), "footnote": None,
                         "p_reduction_allowed": False, "p_min": None})
-    if rp.get("sweeps", True):
+    if rp.get("sweeps", False):
         qreq = float(rp.get("sweep_q_request", 0.45))
         for p in rp.get("sweep_pq_p", []):
             for sgn, d in ((-1, "lead"), (1, "lag")):

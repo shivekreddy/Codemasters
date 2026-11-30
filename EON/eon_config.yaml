@@ -20,17 +20,20 @@ plant:
   #           passes (P and Q both scale with Pmax), see pmax_search below
   #   value = use this Pmax and check it
   pmax_mw:        null
+  installed_mw:   null       # installed inverter capacity [MW], upper bound of the
+                             # Pmax search; null = sum of the inverter ratings in the model
   poc_voltage_kv: 110.0      # nominal POC voltage [kV]
   module:         "ppm"      # ppm | oppm
   module_type:    "D"        # RfG type B | C | D
 
 # Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
-#   max_mw: null = sum of the in-service generating unit ratings (sgn x ngnum)
-#   min_mw: null = half of max_mw
+#   max_mw: null = plant.installed_mw, else the sum of the inverter ratings
+#   min_mw: null = 5 % of max_mw (halved further if that still fails)
+#   tol_mw: null = 0.5 % of max_mw
 pmax_search:
   min_mw: null
   max_mw: null
-  tol_mw: 0.1          # stop when the bracket is narrower than this [MW]
+  tol_mw: null
 
 # ------------------------------------------------------------------------------
 # REQUIREMENTS
@@ -70,25 +73,35 @@ paths:
 # REACTIVE POWER CAPABILITY STUDY SETTINGS
 # ------------------------------------------------------------------------------
 reactive_power:
-  # Six-point procedure: P of the low / medium / high points [pu of Pmax].
-  # Must equal the operating points of the site test (10-20 %, 30-50 %, > 60 %).
-  six_point_p:  [0.15, 0.40, 0.80]
-  six_point_u:  1.00          # POC voltage of the six points [pu] (= test voltage)
+  # Cases (as the DNV memos): reference case N (U 1.0, P 100 %, Q 0) and the
+  # RfG case table, with case 13 run as 13A (Q = 0) and 13B (Q max lagging)
+  reference_case:  true
+  split_case_13:   true
 
-  # Diagrams (information, not part of the RfG cases): capability sweeps
-  sweeps:            true
+  # Inverter limits: a case fulfils the requirement only when every inverter
+  # terminal voltage is within this band and no inverter current exceeds the
+  # limit (datasheet, e.g. SUN2000-115KTL: 0.85-1.10 pu). These usually set Pmax.
+  inverter_u_range_pu: [0.85, 1.10]
+  inverter_imax_pu:    1.0          # current [pu of rating] (= unit loading / 100)
+
+  # Six-point procedure (NBNL 4.2.8): P of the low / medium / high points
+  # [pu of Pmax] = the operating points of the site test (10-20 %, 30-50 %, > 60 %)
+  six_point:    false
+  six_point_p:  [0.15, 0.40, 0.80]
+  six_point_u:  1.00
+
+  # Capability sweeps for the U-Q / P-Q diagrams (information only)
+  sweeps:            false
   sweep_pq_p:        [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]   # at U = 1.0 pu
   sweep_uq_u:        [0.90, 0.925, 0.95, 0.975, 1.00, 1.025, 1.05, 1.075, 1.10] # at P = Pmax
-  sweep_q_request:   0.45     # Q requested beyond the requirement [pu of Pmax]: the plant delivers its limit
+  sweep_q_request:   0.45     # Q requested beyond the requirement [pu of Pmax]
 
   # Load flow loop
   u_tol_pu:          0.001    # POC voltage reached within this
   u_max_iter:        15       # external grid setpoint iterations
   p_search_min:      0.50     # lowest P [pu] tried when the footnote sets no floor
-  p_search_iter:     8        # bisection steps of the maximum P search
+  p_search_iter:     8        # bisection steps of the P reduction search
 
   # Evaluation tolerances (project values)
   q_tol_frac_pmax:   0.01     # Q reached within 1 % of Pmax
   p_tol_frac_pmax:   0.005    # P reached within 0.5 % of Pmax
-  loading_max_pct:   100.0    # generating unit loading limit [%]
-  unit_u_range_pu:   [0.90, 1.10]   # terminal voltage band (flag only)

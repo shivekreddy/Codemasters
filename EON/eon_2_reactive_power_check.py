@@ -41,7 +41,8 @@ _warn = print
 FAIL_FILL, PASS_FILL, HEADER_FILL = "FF9999", "C6EFCE", "9BD7F0"
 Q_TEXT = {"max_lagging": "max lagging", "max_leading": "max leading", "zero": "0",
           "small": "between -10 % and 10 % Pmax",
-          "min_0.2_lagging": "between 20 % Pmax and max lagging", "none": "no requirement"}
+          "min_0.2_lagging": "between 20 % Pmax and max lagging", "none": "no requirement",
+          "none_lagging": "no requirement (max lagging set)"}
 
 
 # ==============================================================================
@@ -64,7 +65,8 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
         for r in csv.DictReader(f):
             for k in ("u_target", "p_target", "q_target_pu", "p_min_allowed", "u_poc",
                       "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "p_final_pu",
-                      "unit_loading_max_pct", "unit_u_min_pu", "unit_u_max_pu"):
+                      "unit_loading_max_pct", "unit_u_min_pu", "unit_u_max_pu", "unit_imax_pu",
+                      "q_setpoint_mvar"):
                 r[k] = _f(r.get(k))
             r["converged"] = str(r.get("converged")).lower() == "true"
             r["p_reduced"] = str(r.get("p_reduced")).lower() == "true"
@@ -94,8 +96,10 @@ def evaluate(r: dict, man: dict) -> dict:
     """
     One RfG or six-point case (NBNL 4.2.8): converged, POC voltage on target,
     P as required (or reduced within the footnote's allowance), Q within the
-    requirement, no generating unit above its loading limit. Terminal voltage
-    outside the band and a P that misses the controller setpoint are flagged.
+    requirement, and at the inverters every terminal voltage within the
+    inverter band (inverter_u_range_pu) and no current above the limit
+    (inverter_imax_pu), as "requirement fulfilled" in the DNV memos. A P that
+    misses the controller setpoint is flagged.
     """
     pmax = float(man["plant"]["pmax_mw"])
     rp = man.get("reactive_power", {})
@@ -121,23 +125,26 @@ def evaluate(r: dict, man: dict) -> dict:
     text, lo, hi = q_requirement(r, pmax, rp)
     q = r["q_poc_mvar"]
     checks["Q"] = (lo is None or q >= lo) and (hi is None or q <= hi)
-    lim = rp.get("loading_max_pct", 100.0)
-    if r.get("unit_loading_max_pct") is not None:
-        checks["loading"] = r["unit_loading_max_pct"] <= lim + 1e-6
-    band = rp.get("unit_u_range_pu", [0.9, 1.1])
-    if r.get("unit_u_min_pu") is not None and r["unit_u_min_pu"] < band[0]:
-        flags.append(f"unit terminal voltage {r['unit_u_min_pu']:.3f} pu ({r.get('unit_u_min_name')}) "
-                     f"below {band[0]} pu")
-    if r.get("unit_u_max_pu") is not None and r["unit_u_max_pu"] > band[1]:
-        flags.append(f"unit terminal voltage {r['unit_u_max_pu']:.3f} pu ({r.get('unit_u_max_name')}) "
-                     f"above {band[1]} pu")
+    band = rp.get("inverter_u_range_pu", [0.85, 1.10])
+    imax = rp.get("inverter_imax_pu", 1.0)
+    eps = 5e-4
+    if r.get("unit_u_min_pu") is not None:
+        checks["Umin"] = r["unit_u_min_pu"] >= band[0] - eps
+    if r.get("unit_u_max_pu") is not None:
+        checks["Umax"] = r["unit_u_max_pu"] <= band[1] + eps
+    if r.get("unit_imax_pu") is not None:
+        checks["Imax"] = r["unit_imax_pu"] <= imax + 1e-6
     for k, ok in checks.items():
         if not ok:
             flags.append({"U": f"POC voltage {r['u_poc']:.4f} pu, target {r['u_target']:.3f} pu",
-                          "P": f"P {p:.2f} MW, required {p_req:.2f} MW",
-                          "Q": f"Q {q:.2f} Mvar, required {text}",
-                          "loading": f"unit loading {r['unit_loading_max_pct']:.1f} % "
-                                     f"({r.get('unit_loading_max_name')}) above {lim:g} %"}[k])
+                          "P": f"P {p:.3f} MW, required {p_req:.3f} MW",
+                          "Q": f"Q {q:.3f} Mvar, required {text}",
+                          "Umin": f"inverter Umin {r.get('unit_u_min_pu', 0):.3f} pu below {band[0]} pu "
+                                  f"({r.get('unit_u_min_name')})",
+                          "Umax": f"inverter Umax {r.get('unit_u_max_pu', 0):.3f} pu above {band[1]} pu "
+                                  f"({r.get('unit_u_max_name')})",
+                          "Imax": f"inverter Imax {r.get('unit_imax_pu', 0):.3f} pu above {imax} pu "
+                                  f"({r.get('unit_loading_max_name')})"}[k])
     return {"result": "PASS" if all(checks.values()) else "FAIL", "checks": checks,
             "flags": flags, "q_text": text}
 
@@ -166,7 +173,7 @@ def _table(ws, r0, title, head, body, fails=None, widths=None):
             if fails and (i, c - 1) in fails:
                 cell.fill = PatternFill("solid", fgColor=FAIL_FILL)
                 cell.font = Font(bold=True, color="9C0006")
-            elif v == "PASS":
+            elif v in ("PASS", "Yes"):
                 cell.fill = PatternFill("solid", fgColor=PASS_FILL)
                 cell.font = Font(bold=True, color="006100")
     for c, w in enumerate(widths or [], 1):
@@ -179,24 +186,39 @@ def _r(x, n):
 
 
 def case_rows(rows, evals, pmax):
-    head = ["Case", "Voltage", "Active power", "Reactive power", "U sim [pu]", "P sim [MW]",
-            "P sim [% Pmax]", "Q sim [Mvar]", "Q/Pmax", "Unit loading max [%]", "Result", "Notes"]
+    """
+    Table 4-1 of the DNV memos: case | setpoints (Pinv, Qinv, Upcc) | at the
+    PCC (P [MW], P [pu], Q [Mvar], Q [pu]) | at the inverters (Umin, Umax,
+    Imax) | requirement fulfilled | notes. Values that break the requirement red.
+    """
+    head = ["Case", "Pinv [MW]", "Qinv [Mvar]", "Upcc [pu]",
+            "Ppcc [MW]", "Ppcc [pu]", "Qpcc [Mvar]", "Qpcc [pu]",
+            "Umin [pu]", "Umax [pu]", "Imax [pu]", "Requirement fulfilled",
+            "Requirement at the PCC", "Notes"]
     body, fails = [], set()
     for i, (r, e) in enumerate(zip(rows, evals)):
-        fn = f" {r['footnote']})" if r["footnote"] else ""
-        body.append([r["id"], f"{r['u_target']:.3f} pu", f"{r['p_target'] * 100:.0f} %{fn}",
-                     f"{Q_TEXT.get(r['q_mode'], r['q_mode'])}: {e['q_text']}",
-                     _r(r.get("u_poc"), 4), _r(r.get("p_poc_mw"), 2),
-                     _r(None if r.get("p_poc_mw") is None else r["p_poc_mw"] / pmax * 100, 1),
-                     _r(r.get("q_poc_mvar"), 2),
-                     _r(None if r.get("q_poc_mvar") is None else r["q_poc_mvar"] / pmax, 3),
-                     _r(r.get("unit_loading_max_pct"), 1), e["result"], " | ".join(e["flags"])])
-        col = {"U": 4, "P": 5, "Q": 7, "loading": 9, "converged": 10}
+        fn = f", footnote {r['footnote']}" if r["footnote"] else ""
+        req = (f"U {r['u_target']:.2f} pu, P {r['p_target'] * 100:.0f} %{fn}; "
+               f"Q {Q_TEXT.get(r['q_mode'], r['q_mode'])}: {e['q_text']}")
+        p, q = r.get("p_poc_mw"), r.get("q_poc_mvar")
+        body.append([r["id"], _r(r.get("p_setpoint_mw"), 3), _r(r.get("q_setpoint_mvar"), 3),
+                     _r(r.get("u_target"), 2), _r(p, 3), _r(None if p is None else p / pmax, 2),
+                     _r(q, 3), _r(None if q is None else q / pmax, 2),
+                     _r(r.get("unit_u_min_pu"), 2), _r(r.get("unit_u_max_pu"), 2),
+                     _r(r.get("unit_imax_pu"), 2),
+                     "Yes" if e["result"] == "PASS" else "No", req, " | ".join(e["flags"])])
+        col = {"U": 3, "P": 4, "Q": 6, "Umin": 8, "Umax": 9, "Imax": 10, "converged": 11}
         for k, ok in e["checks"].items():
             if not ok:
                 fails.add((i, col[k]))
+                if k == "P":
+                    fails.add((i, 5))
+                if k == "Q":
+                    fails.add((i, 7))
+        if r.get("p_reduced"):
+            fails.add((i, 4))                    # curtailed P shown red, as in the memo
         if e["result"] == "FAIL":
-            fails.add((i, 10))
+            fails.add((i, 11))
     return head, body, fails
 
 
@@ -293,15 +315,16 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
     ws.cell(2, 1, f"{len(alle)} case(s): {len(alle) - n_fail} pass, {n_fail} fail. Failed cells are red.")
     ws.cell(3, 1, pmax_text(man))
     head, body, fails = case_rows(allr, alle, pmax)
-    _table(ws, 4, "All cases (RfG case table, then the six-point procedure)", head, body, fails,
-           [7, 10, 12, 44, 10, 10, 10, 10, 9, 12, 9, 70])
+    _table(ws, 4, "Setpoints and results of the simulation cases (setpoints | at the PCC | "
+                  "at the inverters)", head, body, fails,
+           [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 13, 48, 70])
     ws.freeze_panes = "B6"
 
     ws = wb.create_sheet("RfG cases")
     head, body, fails = case_rows(rfg, ev_rfg, pmax)
     nxt = _table(ws, 1, f"Reactive power capability simulations, {man['case_table']} "
                         f"(NBNL 4.2.8)", head, body, fails,
-                 [7, 10, 12, 44, 10, 10, 10, 10, 9, 12, 9, 70])
+                 [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 13, 48, 70])
     notes = [f"{k}) {v.get('basis')}" for k, v in man["requirements"].get("p_reduction", {}).items()]
     for i, n in enumerate(notes):
         ws.cell(nxt + i, 1, n)
@@ -309,17 +332,17 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
     ws = wb.create_sheet("Six-point")
     head, body, fails = case_rows(six, ev_six, pmax)
     _table(ws, 1, "Six-point procedure (low / medium / high P, maximum leading / lagging)",
-           head, body, fails, [7, 10, 12, 44, 10, 10, 10, 10, 9, 12, 9, 70])
+           head, body, fails, [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 13, 48, 70])
 
     ws = wb.create_sheet("Sweeps")
     body = [[r["id"], _r(r.get("u_target"), 3), _r(r.get("p_target"), 2), r["q_mode"],
              _r(r.get("u_poc"), 4), _r(r.get("p_poc_mw"), 2), _r(r.get("q_poc_mvar"), 2),
              _r(None if r.get("q_poc_mvar") is None else r["q_poc_mvar"] / pmax, 3),
-             _r(r.get("unit_loading_max_pct"), 1), "yes" if r["converged"] else "NO"]
+             _r(r.get("unit_imax_pu"), 2), "yes" if r["converged"] else "NO"]
             for r in sweeps]
     _table(ws, 1, "Capability sweeps (Q requested beyond the requirement; information only)",
            ["Point", "U target", "P target", "Request", "U sim", "P sim [MW]", "Q sim [Mvar]",
-            "Q/Pmax", "Unit loading max [%]", "Converged"], body, None,
+            "Q/Pmax", "Imax [pu]", "Converged"], body, None,
            [12, 9, 9, 13, 9, 10, 10, 9, 12, 10])
 
     log = (man.get("pmax") or {}).get("log")
@@ -339,7 +362,8 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
             ("Q sign", "positive = lagging (supply / export), negative = leading (absorb)"),
             ("Q tolerance", f"{rp.get('q_tol_frac_pmax', 0.01) * 100:g} % Pmax (project value)"),
             ("P tolerance", f"{rp.get('p_tol_frac_pmax', 0.005) * 100:g} % Pmax (project value)"),
-            ("Unit loading limit", f"{rp.get('loading_max_pct', 100)} %"),
+            ("Inverter limits", f"terminal voltage {rp.get('inverter_u_range_pu', [0.85, 1.10])} pu, "
+                                f"current <= {rp.get('inverter_imax_pu', 1.0)} pu"),
             ("P reduction", "only in cases with a footnote; highest P that meets Q without overloading a unit"),
             ("POC bus1 orientation", man.get("poc_bus1_orientation"))]
     for i, (k, v) in enumerate(info, 1):
