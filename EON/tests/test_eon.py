@@ -41,8 +41,8 @@ def cfg(**rp):
                                "sweeps": True, "sweep_pq_p": [0.0, 0.5, 1.0],
                                "sweep_uq_u": [0.9, 1.0, 1.1], "sweep_q_request": 0.45,
                                "u_tol_pu": 0.001, "u_max_iter": 15, "p_search_min": 0.5,
-                               "p_search_iter": 8, "q_tol_frac_pmax": 0.01,
-                               "p_tol_frac_pmax": 0.005,
+                               "p_search_iter": 8, "q_tol_mvar": 0.01,
+                               "p_tol_frac_pmax": 0.001,
                                "inverter_u_range_pu": [0.85, 1.10], "inverter_imax_pu": 1.0}}
     base["reactive_power"].update(rp)
     return base
@@ -163,6 +163,7 @@ class FakePF:
         self.bb.res["m:u"] = self.xnet.usetp + X_GRID * q / PMAX
         self.brk.res.update({"m:Psum:bus1": -p / self.k, "m:Qsum:bus1": -q / self.k})  # load oriented
         self.inv.res.update({"c:loading": s / SMAX * 100.0,
+                             "m:Psum:bus1": p, "m:Qsum:bus1": q,
                              "m:u1:bus1": self.bb.res["m:u"] + DU_TERM + KU_P * p})
         return 0
 
@@ -235,7 +236,7 @@ def test_max_p_search_reduces_p(monkeypatch):
     pl = plant(ns, app)
     case = {c["case"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"}[2]
     r = pl.run_case(case)
-    p_true = math.sqrt((1.03 * PMAX) ** 2 - ((0.33 - 0.01) * PMAX) ** 2) / PMAX   # Q within 1 % tol
+    p_true = math.sqrt((1.03 * PMAX) ** 2 - (0.33 * PMAX - 0.01) ** 2) / PMAX   # Q within 0.01 Mvar
     assert r["p_reduced"] and 0.93 <= r["p_final_pu"] <= p_true + 1e-9
     assert r["p_final_pu"] == pytest.approx(p_true, abs=0.07 / 2 ** 8 + 1e-6)
     assert "P reduced" in r["flags"]
@@ -504,3 +505,45 @@ def test_voltage_checked_at_busbars():
     case = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C07"]
     r = pl.run_point(case, 1.0)
     assert r["unit_u_max_pu"] == 1.100 and r["unit_u_max_name"] == "ZVK 3"
+
+
+def test_inverter_s_from_model_rating_is_binding():
+    """Rating in the model (sgn x ngnum) 0.9 Pmax, below the converter limit:
+    the current stays within 1.0 pu but S exceeds the model rating, so S binds."""
+    ns, app = load_eon1(), FakePF()
+    app.inv.sgn, app.inv.ngnum = 0.9 * PMAX / 2, 2
+    pl = plant(ns, app)
+    case = {"id": "C07", "name": "C07", "u": 1.0, "p": 1.0, "q_mode": "zero", "q_target": 0.0,
+            "footnote": None, "p_reduction_allowed": False, "p_min": None, "group": "rfg"}
+    r = pl.run_point(case, 1.0)
+    assert r["unit_smax_pu"] == pytest.approx(1 / 0.9)
+    assert r["unit_imax_pu"] <= 1.0
+    assert "Smax" in (pl.inverter_violation(r) or "")
+    man = {"plant": {"pmax_mw": PMAX}, "reactive_power": cfg()["reactive_power"]}
+    row = ns["row_for"](case, dict(r, p_reduced=False))
+    for k in ("u_poc", "u_target", "p_target", "p_poc_mw", "q_poc_mvar", "unit_u_min_pu",
+              "unit_u_max_pu", "unit_imax_pu", "unit_smax_pu", "q_target_pu", "p_setpoint_mw"):
+        row[k] = None if row.get(k) in (None, "") else float(row[k])
+    row.update(converged=True, p_reduced=False)
+    e = e2.evaluate(row, man)
+    assert e["result"] == "FAIL" and not e["checks"]["Smax"] and e["binding"] == "S"
+
+
+def test_q_one_sided_at_solver_accuracy():
+    man = {"plant": {"pmax_mw": PMAX}, "reactive_power": cfg()["reactive_power"]}
+    base = {"converged": True, "u_poc": 1.0, "u_target": 1.0, "p_poc_mw": PMAX, "p_target": 1.0,
+            "p_setpoint_mw": PMAX, "q_mode": "max_lagging", "q_target_pu": 0.33,
+            "footnote": None, "p_reduced": False, "p_min_allowed": None}
+    q = 0.33 * PMAX
+    assert e2.evaluate(dict(base, q_poc_mvar=q - 0.005), man)["checks"]["Q"]
+    assert not e2.evaluate(dict(base, q_poc_mvar=q - 0.05), man)["checks"]["Q"]
+    assert e2.evaluate(dict(base, q_poc_mvar=q + 5.0), man)["checks"]["Q"]   # more is fine
+
+
+def test_pmax_text_bracket_contracted_voltage_limited():
+    man = {"plant": {"pmax_mw": 0.95},
+           "pmax": {"mode": "determined", "tol_mw": 0.0015, "last_pass_mw": 0.95,
+                    "first_fail_mw": 0.9515, "limiting_case": "C07: Umax", "contracted_mw": 1.0,
+                    "voltage_limited": True, "upper_bound_mw": 2.99}}
+    t = e2.pmax_text(man)
+    assert "first fail 0.952" in t and "NOT met" in t and "VOLTAGE-LIMITED" in t

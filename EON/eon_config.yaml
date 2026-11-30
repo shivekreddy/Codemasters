@@ -22,6 +22,7 @@ plant:
   pmax_mw:        null
   installed_mw:   null       # installed inverter capacity [MW], upper bound of the
                              # Pmax search; null = sum of the inverter ratings in the model
+  contracted_pmax_mw: null   # contracted / declared Pmax [MW] to compare the result with
   poc_voltage_kv: 110.0      # nominal POC voltage [kV]
   module:         "ppm"      # ppm | oppm
   module_type:    "D"        # RfG type B | C | D
@@ -29,7 +30,7 @@ plant:
 # Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
 #   max_mw: null = plant.installed_mw, else the sum of the inverter ratings
 #   min_mw: null = 5 % of max_mw (halved further if that still fails)
-#   tol_mw: null = 0.5 % of max_mw
+#   tol_mw: null = 0.05 % of max_mw (bracket reported)
 pmax_search:
   min_mw: null
   max_mw: null
@@ -89,6 +90,7 @@ reactive_power:
   # limit (datasheet, e.g. SUN2000-115KTL: 0.85-1.10 pu). These usually set Pmax.
   inverter_u_range_pu: [0.85, 1.10]
   inverter_imax_pu:    1.0          # current [pu of rating] (= unit loading / 100)
+  inverter_smax_pu:    1.0          # apparent power [pu of the rating in the model, sgn x ngnum]
   # Precision of the terminal voltage check: 3 = strict (1.1004 passes,
   # 1.1006 fails); 2 = as the voltages are reported in the memos, anything
   # shown as 1.10 passes (up to 1.1049). Ridderkerk Rev D used 2 (Table 4-1:
@@ -120,5 +122,5 @@ reactive_power:
   p_search_iter:     8        # bisection steps of the P reduction search
 
   # Evaluation tolerances (project values)
-  q_tol_frac_pmax:   0.01     # Q reached within 1 % of Pmax
-  p_tol_frac_pmax:   0.005    # P reached within 0.5 % of Pmax
+  q_tol_mvar:        0.01     # Q one-sided at solver accuracy [Mvar]
+  p_tol_frac_pmax:   0.001    # P reached within 0.1 % of Pmax

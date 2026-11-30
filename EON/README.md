@@ -17,13 +17,15 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
    - **Plant data:**
      - `plant.poc_voltage_kv` and `plant.module_type`;
      - `plant.installed_mw`, the upper end of the Pmax search;
-     - `plant.pmax_mw: null`, so Pmax is determined.
+     - `plant.pmax_mw: null`, so Pmax is determined;
+     - `plant.contracted_pmax_mw`, the contracted Pmax to compare with (or null).
    - **Element names:** `poc_busbar` (PCC), `poc_breaker`, `external_grid`, `station_ctrl`, `pfc_ctrl`, `base_case`.
    - **Inverters:** `inverters: null` checks all of them. The limits must hold at every inverter.
    - **Taps:** `tap_positions`. Use `{}` to keep the base case taps, or e.g. `{"*Tx*": "+2"}`, relative to the neutral tap.
    - **Inverter limits** from the datasheet:
      - `inverter_u_range_pu`, e.g. `[0.85, 1.10]`;
-     - `inverter_imax_pu`, normally `1.0`.
+     - `inverter_imax_pu`, normally `1.0`;
+     - `inverter_smax_pu`, normally `1.0`, of the rating in the model (`sgn` x `ngnum`).
    - `inverter_u_decimals: 3` (strict) and `inverter_u_busbars: null`: the voltage is checked at the inverter terminals.
 3. **Base case** (load flow command): "Active Power Control: **According to Secondary Control**",
    so the power-frequency controller sets P. Also turn on "Consider reactive power limits" and
@@ -107,13 +109,15 @@ P and the Q requirement both scale with Pmax, so the script bisects:
 
 - **Upper end:** `pmax_search.max_mw`, else `plant.installed_mw`, else the sum of the inverter ratings in the model.
 - **Lower end:** `pmax_search.min_mw`, else 5 % of the upper end, halved while it fails.
-- **Step:** `tol_mw`, else 0.5 % of the upper end.
+- **Step:** `tol_mw`, else 0.05 % of the upper end. The bracket (last pass, first fail) is reported and the last pass is Pmax.
 
 The search runs in a scratch case, "EON Pmax search". The reference case N is not part of the search.
 
 The result is printed with the **limiting case and limit**, for example
 `C07 (U 1.100, P 100 %, zero): inverter Umax 1.101 pu > 1.1`. The workbook shows it too, plus a
-"Pmax search" sheet listing every Pmax tried. With a value in `pmax_mw`, that value is used and
+"Pmax search" sheet listing every Pmax tried. With `contracted_pmax_mw` set, the result says
+whether it is met. Below 50 % of the upper end, the result is labelled **voltage-limited**: check
+the taps and where the inverter voltage is read. With a value in `pmax_mw`, that value is used and
 checked.
 
 ## Step 2: what eon_1 does per case (at that Pmax)
@@ -162,9 +166,13 @@ Pass criteria for each case:
 |---|---|
 | Load flow | Converged. |
 | U | On target. |
-| P | As required (±0.5 % Pmax), or reduced within the footnote's allowance. |
-| Q | Within the requirement (±1 % Pmax). Case 5: \|Q\| ≤ 10 % Pmax. Case 11: Q ≥ 20 % Pmax. |
-| Inverters | Umin / Umax within `inverter_u_range_pu`, Imax ≤ `inverter_imax_pu` (Table 4-1 "at inverter"). |
+| P | As required (±0.1 % Pmax), or reduced within the footnote's allowance. |
+| Q | One-sided at solver accuracy (`q_tol_mvar`, 0.01 Mvar): max lagging Q ≥ Qreq - 0.01, max leading Q ≤ -Qreq + 0.01, zero \|Q\| ≤ 0.01. Case 5: \|Q\| ≤ 10 % Pmax. Case 11: Q ≥ 20 % Pmax - 0.01. |
+| Inverters | Umin / Umax within `inverter_u_range_pu`, Imax ≤ `inverter_imax_pu`, S ≤ `inverter_smax_pu` of the model rating (Table 4-1 "at inverter"). |
+
+Each case also shows the **binding limit**: the inverter limit (U high, U low, I or S) with the
+smallest margin, and that margin in pu. The info sheet states the tolerances, the voltage
+precision, where the inverter voltage is read and the case 5 basis.
 
 The tolerances are project values in `eon_config.yaml`.
 

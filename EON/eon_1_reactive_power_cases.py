@@ -51,6 +51,7 @@
 import csv
 import fnmatch
 import json
+import math
 import os
 import sys
 from datetime import datetime
@@ -81,7 +82,7 @@ FIELDS = ["id", "group", "case", "name", "u_target", "p_target", "q_mode",
           "q_target_pu", "footnote", "p_min_allowed", "converged", "u_poc",
           "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "q_setpoint_mvar",
           "xnet_usetp", "p_final_pu", "p_reduced", "p_search_steps",
-          "unit_imax_pu", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
+          "unit_imax_pu", "unit_smax_pu", "unit_smax_name", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
           "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units",
           "taps", "flags"]
 
@@ -207,6 +208,21 @@ class Plant:
         if load:
             r["unit_loading_max_pct"], r["unit_loading_max_name"] = max(load)
             r["unit_imax_pu"] = r["unit_loading_max_pct"] / 100.0
+        # apparent power per unit against its rating in the model (sgn x ngnum)
+        ss = []
+        for g in units:
+            try:
+                sn = (float(getattr(g, "sgn")) * to_mega(g, "sgn")
+                      * float(getattr(g, "ngnum", 1) or 1))
+            except Exception:
+                continue
+            pg = attr(g, "m:Psum:bus1")
+            qg = attr(g, "m:Qsum:bus1")
+            if sn > 0 and pg is not None and qg is not None:
+                ss.append((math.hypot(pg * to_mega(g, "m:Psum:bus1"),
+                                      qg * to_mega(g, "m:Qsum:bus1")) / sn, g.loc_name))
+        if ss:
+            r["unit_smax_pu"], r["unit_smax_name"] = max(ss)
         if uu:
             r["unit_u_min_pu"], r["unit_u_min_name"] = min(uu)
             r["unit_u_max_pu"], r["unit_u_max_name"] = max(uu)
@@ -226,10 +242,10 @@ class Plant:
             return False
         if abs(r["u_poc"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
             return False
-        ptol = float(self.rp.get("p_tol_frac_pmax", 0.005)) * self.pmax
+        ptol = float(self.rp.get("p_tol_frac_pmax", 0.001)) * self.pmax
         if abs(r["p_poc_mw"] - r["p_final_pu"] * self.pmax) > ptol:
             return False                     # P must follow the setpoint (both ways)
-        tol = float(self.rp.get("q_tol_frac_pmax", 0.01)) * self.pmax
+        tol = float(self.rp.get("q_tol_mvar", 0.01))   # one-sided, solver accuracy
         q, mode = r["q_poc_mvar"], case["q_mode"]
         if mode == "max_lagging":
             q_ok = q >= case["q_target"] * self.pmax - tol
@@ -257,6 +273,9 @@ class Plant:
             return f"inverter Umin {r['unit_u_min_pu']:.3f} pu < {lo:g} ({r.get('unit_u_min_name')})"
         if r.get("unit_imax_pu") is not None and r["unit_imax_pu"] > self.imax + 1e-6:
             return f"inverter Imax {r['unit_imax_pu']:.3f} pu > {self.imax:g} ({r.get('unit_loading_max_name')})"
+        smax = float(self.rp.get("inverter_smax_pu", 1.0))
+        if r.get("unit_smax_pu") is not None and r["unit_smax_pu"] > smax + 1e-6:
+            return f"inverter Smax {r['unit_smax_pu']:.3f} pu > {smax:g} ({r.get('unit_smax_name')})"
         return None
 
     def run_case(self, case):
@@ -450,7 +469,8 @@ class Plant:
         voltage in case 7). Upper bound: pmax_search.max_mw, else the
         installed capacity. Lower bound: pmax_search.min_mw, else 5 % of the
         upper bound, halved until it passes (down to 1 % of the upper bound).
-        Bisection to tol_mw (default 0.5 % of the upper bound).
+        Bisection to tol_mw (default 0.05 % of the upper bound). The bracket
+        (last pass, first fail) is kept in self.bracket; the last pass is Pmax.
         """
         ps = self.cfg.get("pmax_search") or {}
         rfg_cases = [c for c in rfg_cases if c["id"] != "N"]   # reference case: not an RfG case
@@ -460,7 +480,8 @@ class Plant:
                                "pmax_search.max_mw or plant.installed_mw in eon_config.yaml.")
         hi = float(hi)
         lo = float(ps.get("min_mw") or 0.05 * hi)
-        tol = float(ps.get("tol_mw") or 0.005 * hi)
+        tol = float(ps.get("tol_mw") or 0.0005 * hi)
+        self.search_tol, self.search_hi = tol, hi
         log = []
 
         def trial(pm):
@@ -471,6 +492,7 @@ class Plant:
 
         ok, why = trial(hi)
         if ok:
+            self.bracket = (hi, None)
             return hi, None, log, "the upper bound of the search passes (installed capacity / pmax_search.max_mw)"
         limiting = why
         floor = 0.01 * hi                    # lowest lower bound tried: 1 % of the upper
@@ -489,6 +511,7 @@ class Plant:
                 lo = mid
             else:
                 hi, limiting = mid, why
+        self.bracket = (lo, hi)
         return lo, limiting, log, None
 
 
@@ -582,11 +605,28 @@ def _run(app):
             close_case(sc, scen)
     if pmax_info["pmax_mw"] is None:
         pl.pmax = pmax
+        last_pass, first_fail = getattr(pl, "bracket", (pmax, None))
+        installed = getattr(pl, "search_hi", None)
+        contracted = cfg["plant"].get("contracted_pmax_mw")
         pmax_info = {"mode": "determined", "pmax_mw": pmax, "limiting_case": limiting,
-                     "note": note, "tol_mw": (cfg.get("pmax_search") or {}).get("tol_mw", 0.1),
+                     "note": note, "tol_mw": getattr(pl, "search_tol", None),
+                     "last_pass_mw": last_pass, "first_fail_mw": first_fail,
+                     "upper_bound_mw": installed,
+                     "contracted_mw": float(contracted) if contracted else None,
+                     "voltage_limited": bool(installed and pmax < 0.5 * installed),
                      "log": [{"pmax_mw": p, "pass": ok, "fail": w} for p, ok, w in log]}
         app.PrintPlain(f"\n  Pmax = {pmax:.3f} MW" + (f"   (limiting: {limiting})" if limiting else
-                                                       f"   ({note})") + "\n")
+                                                       f"   ({note})"))
+        if first_fail is not None:
+            app.PrintPlain(f"  Bracket: last pass {last_pass:.3f} MW, first fail {first_fail:.3f} MW")
+        if contracted:
+            app.PrintPlain(f"  Contracted Pmax {float(contracted):.3f} MW: "
+                           + ("met" if pmax >= float(contracted) - 1e-9 else
+                              f"NOT met ({pmax - float(contracted):+.3f} MW)"))
+        if pmax_info["voltage_limited"]:
+            app.PrintPlain(f"  Pmax is below 50 % of {installed:.3f} MW: voltage-limited "
+                           "(check the taps and where the inverter voltage is read)")
+        app.PrintPlain("")
     else:
         app.PrintPlain(f"  Pmax = {pl.pmax:g} MW (given in eon_config.yaml, checked)\n")
     app.PrintPlain(f"  Step 2: cases at Pmax = {pl.pmax:.3f} MW")

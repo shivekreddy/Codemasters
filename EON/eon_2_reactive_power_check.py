@@ -66,7 +66,7 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
             for k in ("u_target", "p_target", "q_target_pu", "p_min_allowed", "u_poc",
                       "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "p_final_pu",
                       "unit_loading_max_pct", "unit_u_min_pu", "unit_u_max_pu", "unit_imax_pu",
-                      "q_setpoint_mvar"):
+                      "unit_smax_pu", "q_setpoint_mvar"):
                 r[k] = _f(r.get(k))
             r["converged"] = str(r.get("converged")).lower() == "true"
             r["p_reduced"] = str(r.get("p_reduced")).lower() == "true"
@@ -77,7 +77,7 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
 
 def q_requirement(r: dict, pmax: float, rp: dict) -> tuple[str, float | None, float | None]:
     """(text, lower bound, upper bound) of Q at the POC [Mvar] for one case."""
-    tol = rp.get("q_tol_frac_pmax", 0.01) * pmax
+    tol = float(rp.get("q_tol_mvar", 0.01))          # solver accuracy, one-sided
     mode, qt = r["q_mode"], (r["q_target_pu"] or 0.0) * pmax
     if mode == "max_lagging":
         return f">= {qt:.2f} Mvar ({qt / pmax:+.3f} Pmax)", qt - tol, None
@@ -106,10 +106,11 @@ def evaluate(r: dict, man: dict) -> dict:
     checks, flags = {}, [f for f in (r.get("flags") or "").split(" | ") if f]
     if not r["converged"]:
         return {"result": "FAIL", "checks": {"converged": False},
-                "flags": flags or ["load flow not converged"], "q_text": q_requirement(r, pmax, rp)[0]}
+                "flags": flags or ["load flow not converged"], "q_text": q_requirement(r, pmax, rp)[0],
+                "margins": {}, "binding": None}
     utol = 2 * rp.get("u_tol_pu", 0.001)
     checks["U"] = abs(r["u_poc"] - r["u_target"]) <= utol
-    ptol = rp.get("p_tol_frac_pmax", 0.005) * pmax
+    ptol = rp.get("p_tol_frac_pmax", 0.001) * pmax
     p, p_req = r["p_poc_mw"], r["p_target"] * pmax
     if r["footnote"] and r["p_reduced"]:
         pmin = r["p_min_allowed"]
@@ -132,21 +133,37 @@ def evaluate(r: dict, man: dict) -> dict:
         checks["Umin"] = r["unit_u_min_pu"] >= band[0] - eps
     if r.get("unit_u_max_pu") is not None:
         checks["Umax"] = r["unit_u_max_pu"] <= band[1] + eps
+    smax = rp.get("inverter_smax_pu", 1.0)
     if r.get("unit_imax_pu") is not None:
         checks["Imax"] = r["unit_imax_pu"] <= imax + 1e-6
+    if r.get("unit_smax_pu") is not None:
+        checks["Smax"] = r["unit_smax_pu"] <= smax + 1e-6
+    # margin to each inverter limit [pu]; the smallest is the binding limit
+    margins = {}
+    if r.get("unit_u_max_pu") is not None:
+        margins["U high"] = band[1] - r["unit_u_max_pu"]
+    if r.get("unit_u_min_pu") is not None:
+        margins["U low"] = r["unit_u_min_pu"] - band[0]
+    if r.get("unit_imax_pu") is not None:
+        margins["I"] = imax - r["unit_imax_pu"]
+    if r.get("unit_smax_pu") is not None:
+        margins["S"] = smax - r["unit_smax_pu"]
+    binding = min(margins, key=margins.get) if margins else None
     for k, ok in checks.items():
         if not ok:
             flags.append({"U": f"POC voltage {r['u_poc']:.4f} pu, target {r['u_target']:.3f} pu",
                           "P": f"P {p:.3f} MW, required {p_req:.3f} MW",
                           "Q": f"Q {q:.3f} Mvar, required {text}",
-                          "Umin": f"inverter Umin {r.get('unit_u_min_pu', 0):.3f} pu below {band[0]} pu "
+                          "Umin": f"inverter Umin {r.get('unit_u_min_pu') or 0:.3f} pu below {band[0]} pu "
                                   f"({r.get('unit_u_min_name')})",
-                          "Umax": f"inverter Umax {r.get('unit_u_max_pu', 0):.3f} pu above {band[1]} pu "
+                          "Umax": f"inverter Umax {r.get('unit_u_max_pu') or 0:.3f} pu above {band[1]} pu "
                                   f"({r.get('unit_u_max_name')})",
-                          "Imax": f"inverter Imax {r.get('unit_imax_pu', 0):.3f} pu above {imax} pu "
-                                  f"({r.get('unit_loading_max_name')})"}[k])
+                          "Imax": f"inverter Imax {r.get('unit_imax_pu') or 0:.3f} pu above {imax} pu "
+                                  f"({r.get('unit_loading_max_name')})",
+                          "Smax": f"inverter S {r.get('unit_smax_pu') or 0:.3f} pu above {smax} pu "
+                                  f"({r.get('unit_smax_name')})"}[k])
     return {"result": "PASS" if all(checks.values()) else "FAIL", "checks": checks,
-            "flags": flags, "q_text": text}
+            "flags": flags, "q_text": text, "margins": margins, "binding": binding}
 
 
 # ==============================================================================
@@ -193,7 +210,8 @@ def case_rows(rows, evals, pmax):
     """
     head = ["Case", "Pinv [MW]", "Qinv [Mvar]", "Upcc [pu]",
             "Ppcc [MW]", "Ppcc [pu]", "Qpcc [Mvar]", "Qpcc [pu]",
-            "Umin [pu]", "Umax [pu]", "Imax [pu]", "Requirement fulfilled",
+            "Umin [pu]", "Umax [pu]", "Imax [pu]", "Smax [pu]",
+            "Binding limit (margin [pu])", "Requirement fulfilled",
             "Requirement at the PCC", "Notes"]
     body, fails = [], set()
     for i, (r, e) in enumerate(zip(rows, evals)):
@@ -205,9 +223,12 @@ def case_rows(rows, evals, pmax):
                      _r(r.get("u_target"), 2), _r(p, 3), _r(None if p is None else p / pmax, 2),
                      _r(q, 3), _r(None if q is None else q / pmax, 2),
                      _r(r.get("unit_u_min_pu"), 2), _r(r.get("unit_u_max_pu"), 2),
-                     _r(r.get("unit_imax_pu"), 2),
+                     _r(r.get("unit_imax_pu"), 2), _r(r.get("unit_smax_pu"), 2),
+                     (f"{e['binding']} ({e['margins'][e['binding']]:+.3f})"
+                      if e.get("binding") else "-"),
                      "Yes" if e["result"] == "PASS" else "No", req, " | ".join(e["flags"])])
-        col = {"U": 3, "P": 4, "Q": 6, "Umin": 8, "Umax": 9, "Imax": 10, "converged": 11}
+        col = {"U": 3, "P": 4, "Q": 6, "Umin": 8, "Umax": 9, "Imax": 10, "Smax": 11,
+               "converged": 13}
         for k, ok in e["checks"].items():
             if not ok:
                 fails.add((i, col[k]))
@@ -218,7 +239,7 @@ def case_rows(rows, evals, pmax):
         if r.get("p_reduced"):
             fails.add((i, 4))                    # curtailed P shown red, as in the memo
         if e["result"] == "FAIL":
-            fails.add((i, 11))
+            fails.add((i, 13))
     return head, body, fails
 
 
@@ -290,9 +311,21 @@ def pmax_text(man: dict) -> str:
     p = float(man["plant"]["pmax_mw"])
     if pm.get("mode") == "determined":
         lim = pm.get("limiting_case")
-        return (f"Pmax {p:.2f} MW DETERMINED: the highest Pmax at which every RfG case passes "
-                f"(search step {pm.get('tol_mw', 0.1)} MW)"
-                + (f"; limiting case just above: {lim}" if lim else f"; {pm.get('note')}"))
+        tol, ff = pm.get("tol_mw"), pm.get("first_fail_mw")
+        txt = (f"Pmax {p:.3f} MW DETERMINED: the highest Pmax at which every RfG case passes"
+               + (f" (search step {tol:.4g} MW)" if tol else "")
+               + (f"; bracket: last pass {pm.get('last_pass_mw', p):.3f} MW, first fail {ff:.3f} MW"
+                  if ff is not None else "")
+               + (f"; limiting case just above: {lim}" if lim else f"; {pm.get('note')}"))
+        c = pm.get("contracted_mw")
+        if c:
+            txt += (f". Contracted Pmax {c:.3f} MW: "
+                    + ("met" if p >= c - 1e-9 else f"NOT met ({p - c:+.3f} MW)"))
+        if pm.get("voltage_limited"):
+            txt += (f". VOLTAGE-LIMITED: below 50 % of the upper bound "
+                    f"{pm.get('upper_bound_mw', 0):.3f} MW (check the taps and where the "
+                    "inverter voltage is read)")
+        return txt
     return f"Pmax {p:g} MW as given in eon_config.yaml"
 
 
@@ -317,14 +350,14 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
     head, body, fails = case_rows(allr, alle, pmax)
     _table(ws, 4, "Setpoints and results of the simulation cases (setpoints | at the PCC | "
                   "at the inverters)", head, body, fails,
-           [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 13, 48, 70])
+           [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 16, 13, 48, 70])
     ws.freeze_panes = "B6"
 
     ws = wb.create_sheet("RfG cases")
     head, body, fails = case_rows(rfg, ev_rfg, pmax)
     nxt = _table(ws, 1, f"Reactive power capability simulations, {man['case_table']} "
                         f"(NBNL 4.2.8)", head, body, fails,
-                 [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 13, 48, 70])
+                 [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 16, 13, 48, 70])
     notes = [f"{k}) {v.get('basis')}" for k, v in man["requirements"].get("p_reduction", {}).items()]
     for i, n in enumerate(notes):
         ws.cell(nxt + i, 1, n)
@@ -332,7 +365,7 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
     ws = wb.create_sheet("Six-point")
     head, body, fails = case_rows(six, ev_six, pmax)
     _table(ws, 1, "Six-point procedure (low / medium / high P, maximum leading / lagging)",
-           head, body, fails, [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 13, 48, 70])
+           head, body, fails, [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 16, 13, 48, 70])
 
     ws = wb.create_sheet("Sweeps")
     body = [[r["id"], _r(r.get("u_target"), 3), _r(r.get("p_target"), 2), r["q_mode"],
@@ -360,10 +393,26 @@ def write_excel(rows: list[dict], man: dict, out: str, plots: bool = True) -> No
             ("Pmax", pmax_text(man)), ("POC", f"{man['plant'].get('poc_voltage_kv')} kV"),
             ("Case table", man["case_table"]),
             ("Q sign", "positive = lagging (supply / export), negative = leading (absorb)"),
-            ("Q tolerance", f"{rp.get('q_tol_frac_pmax', 0.01) * 100:g} % Pmax (project value)"),
-            ("P tolerance", f"{rp.get('p_tol_frac_pmax', 0.005) * 100:g} % Pmax (project value)"),
+            ("Q tolerance", f"{rp.get('q_tol_mvar', 0.01):g} Mvar, one-sided (solver accuracy): "
+                            "max lagging Q >= Qreq - tol, max leading Q <= -Qreq + tol, "
+                            "zero |Q| <= tol"),
+            ("Case 5 basis", "|Q| <= 10 % of Pmax (the Pmax of this run)"),
+            ("Case 11 basis", "Q >= 20 % of Pmax - tol"),
+            ("P tolerance", f"{rp.get('p_tol_frac_pmax', 0.001) * 100:g} % Pmax (project value)"),
             ("Inverter limits", f"terminal voltage {rp.get('inverter_u_range_pu', [0.85, 1.10])} pu, "
-                                f"current <= {rp.get('inverter_imax_pu', 1.0)} pu"),
+                                f"current <= {rp.get('inverter_imax_pu', 1.0)} pu, apparent power "
+                                f"<= {rp.get('inverter_smax_pu', 1.0)} pu of the rating in the "
+                                "model (sgn x ngnum)"),
+            ("Voltage precision", f"{int(rp.get('inverter_u_decimals', 3))} decimals: a voltage "
+                                  f"passes up to {0.5 * 10 ** -int(rp.get('inverter_u_decimals', 3)):g} pu "
+                                  "beyond the band (rounding)"),
+            ("Voltage measured at", ("busbars " + ", ".join(rp["inverter_u_busbars"])
+                                     if isinstance(rp.get("inverter_u_busbars"), list) else
+                                     f"busbars {rp['inverter_u_busbars']}"
+                                     if rp.get("inverter_u_busbars") else
+                                     "the inverter terminals")),
+            ("Binding limit", "the inverter limit with the smallest margin per case "
+                              "(U high, U low, I, S), margin in pu"),
             ("P reduction", "only in cases with a footnote; highest P that meets Q without overloading a unit"),
             ("POC bus1 orientation", man.get("poc_bus1_orientation"))]
     for i, (k, v) in enumerate(info, 1):
