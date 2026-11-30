@@ -61,7 +61,7 @@ except ImportError as _exc:
 # ==============================================================================
 # Folder holding the case folders ("FRT 1PH 0.05 Q0", ...), e.g. the export
 # folder of frt_standalone_export.py
-INPUT_DIR = r"C:\Users\SHIRED\Downloads\FRT standalone\FRT"
+INPUT_DIR = r"C:\Users\SHIRED\OneDrive - DNV\Projects\10512392 - NNWZ - GCC PV type D\HVC\Simulation Results\FRT - Ramp Rate\FRT"
 
 # Workbook to write. None = frt_results.xlsx in INPUT_DIR
 OUTPUT_FILE = None
