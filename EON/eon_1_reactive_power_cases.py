@@ -238,7 +238,9 @@ class Plant:
 
     def inverter_violation(self, r):
         """Text of the first inverter limit exceeded, or None."""
-        eps = 5e-4                                   # 1.10 pu shown as 1.10 passes
+        # terminal voltage compared at inverter_u_decimals (3: 1.1004 passes,
+        # 1.1006 fails; 2: as reported in the memos, anything shown as 1.10 passes)
+        eps = 0.5 * 10 ** -int(self.rp.get("inverter_u_decimals", 3))
         lo, hi = self.u_band
         if r.get("unit_u_max_pu") is not None and r["unit_u_max_pu"] > hi + eps:
             return f"inverter Umax {r['unit_u_max_pu']:.3f} pu > {hi:g} ({r.get('unit_u_max_name')})"

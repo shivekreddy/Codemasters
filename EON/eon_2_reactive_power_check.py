@@ -127,7 +127,7 @@ def evaluate(r: dict, man: dict) -> dict:
     checks["Q"] = (lo is None or q >= lo) and (hi is None or q <= hi)
     band = rp.get("inverter_u_range_pu", [0.85, 1.10])
     imax = rp.get("inverter_imax_pu", 1.0)
-    eps = 5e-4
+    eps = 0.5 * 10 ** -int(rp.get("inverter_u_decimals", 3))
     if r.get("unit_u_min_pu") is not None:
         checks["Umin"] = r["unit_u_min_pu"] >= band[0] - eps
     if r.get("unit_u_max_pu") is not None:
