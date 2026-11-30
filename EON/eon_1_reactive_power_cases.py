@@ -217,8 +217,8 @@ class Plant:
         if abs(r["u_poc"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
             return False
         ptol = float(self.rp.get("p_tol_frac_pmax", 0.005)) * self.pmax
-        if r["p_poc_mw"] < r["p_final_pu"] * self.pmax - ptol:
-            return False
+        if abs(r["p_poc_mw"] - r["p_final_pu"] * self.pmax) > ptol:
+            return False                     # P must follow the setpoint (both ways)
         tol = float(self.rp.get("q_tol_frac_pmax", 0.01)) * self.pmax
         q, mode = r["q_poc_mvar"], case["q_mode"]
         if mode == "max_lagging":
@@ -284,6 +284,53 @@ class Plant:
         r["flags"] = " | ".join(flags)
         return r
 
+
+    def check_controls(self, p_ref, say):
+        """
+        Before any case: the generating units are found and their results
+        read, and P at the POC follows the power-frequency controller setpoint
+        (load flow "Active Power Control: According to Secondary Control").
+        Two load flows at U 1.0 pu, Q 0: P = 50 % and 25 % of p_ref.
+        """
+        units = ec.generating_units(self.app, self.patterns)
+        if not units:
+            raise RuntimeError("No in-service generating units (ElmGenstat / ElmPvsys / ElmSym) "
+                               "found" + (f" matching elements.inverters {self.patterns}"
+                                          if self.patterns else "") + ": the inverter voltage "
+                               "and current limits cannot be checked.")
+        say(f"    Check: {len(units)} generating unit(s) found "
+            f"({', '.join(sorted({u.GetClassName() for u in units}))})")
+        probe = {"u": 1.0, "q_target": 0.0}
+        save = self.pmax
+        self.pmax = p_ref
+        try:
+            r1 = self._run_point(probe, 0.5)
+            r2 = self._run_point(probe, 0.25)
+        finally:
+            self.pmax = save
+        if not (r1.get("converged") and r2.get("converged")):
+            raise RuntimeError("Check load flows (U 1.0 pu, Q 0, P 50 % / 25 % of "
+                               f"{p_ref:.3f} MW) did not converge.")
+        dset = 0.25 * p_ref
+        dp = r1["p_poc_mw"] - r2["p_poc_mw"]
+        say(f"    Check: P setpoint {0.5 * p_ref:.3f} / {0.25 * p_ref:.3f} MW -> P at the POC "
+            f"{r1['p_poc_mw']:.3f} / {r2['p_poc_mw']:.3f} MW")
+        if abs(dp - dset) > 0.1 * dset:
+            raise RuntimeError(
+                f"P at the POC does not follow the P setpoint of the power-frequency "
+                f"controller '{self.pfc.loc_name}' (setpoint {0.5 * p_ref:.3f} -> "
+                f"{0.25 * p_ref:.3f} MW, P at the POC {r1['p_poc_mw']:.3f} -> "
+                f"{r2['p_poc_mw']:.3f} MW). In the base case's load flow command set "
+                "'Active Power Control: According to Secondary Control' and check that the "
+                "power-frequency controller holds the inverters (elements.pfc_ctrl).")
+        if r1.get("unit_u_max_pu") is None or r1.get("unit_imax_pu") is None:
+            raise RuntimeError(
+                "The generating unit results (terminal voltage m:u1:bus1 / m:u:bus1, loading "
+                "c:loading) could not be read: the inverter limits cannot be checked. "
+                "Check elements.inverters in eon_config.yaml.")
+        say(f"    Check: inverter terminal voltage {r1['unit_u_min_pu']:.3f}-"
+            f"{r1['unit_u_max_pu']:.3f} pu, Imax {r1['unit_imax_pu']:.2f} pu at "
+            f"{0.5 * p_ref:.3f} MW: results read")
 
     def unit_rating_mw(self):
         """Installed capacity: plant.installed_mw, else the sum of the in-service
@@ -440,16 +487,21 @@ def _run(app):
 
     # --- Step 1: Pmax --------------------------------------------------------
     pmax_info = {"mode": "given", "pmax_mw": pl.pmax}
-    if pl.pmax is None:
-        if SETUP_ONLY:
-            raise RuntimeError("SETUP_ONLY needs a value in plant.pmax_mw (no search).")
-        app.PrintPlain("  Step 1: Pmax search (highest Pmax at which every RfG case passes)")
-        sc, scen = new_case("EON Pmax search")
+    if SETUP_ONLY and pl.pmax is None:
+        raise RuntimeError("SETUP_ONLY needs a value in plant.pmax_mw (no search).")
+    if not SETUP_ONLY:
+        sc, scen = new_case("EON Pmax search" if pl.pmax is None else "EON checks")
         try:
-            pmax, limiting, log, note = pl.search_pmax(
-                [c for c in cases if c["group"] == "rfg"], app.PrintPlain)
+            p_ref = pl.pmax or pl.unit_rating_mw() or 1.0
+            app.PrintPlain("  Checks (P control, generating unit results)")
+            pl.check_controls(p_ref, app.PrintPlain)
+            if pl.pmax is None:
+                app.PrintPlain("\n  Step 1: Pmax search (highest Pmax at which every RfG case passes)")
+                pmax, limiting, log, note = pl.search_pmax(
+                    [c for c in cases if c["group"] == "rfg"], app.PrintPlain)
         finally:
             close_case(sc, scen)
+    if pmax_info["pmax_mw"] is None:
         pl.pmax = pmax
         pmax_info = {"mode": "determined", "pmax_mw": pmax, "limiting_case": limiting,
                      "note": note, "tol_mw": (cfg.get("pmax_search") or {}).get("tol_mw", 0.1),

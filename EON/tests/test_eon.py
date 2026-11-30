@@ -125,6 +125,9 @@ class Obj:
             return self.res[k]
         raise AttributeError(k)
 
+    def GetClassName(self):
+        return "ElmGenstat"
+
     def GetAttributeUnit(self, k):
         return getattr(self, "units", {}).get(k, "")
 
@@ -134,10 +137,11 @@ class FakePF:
     rating (Q priority, P curtailed only by the setpoint); U at the POC =
     external grid setpoint + X_GRID x Q/Pmax."""
 
-    def __init__(self, kw=False, q_sign=1):
+    def __init__(self, kw=False, q_sign=1, p_fixed=None):
         self.k = 1e-3 if kw else 1.0          # project in kW / kvar: setpoints and results
         self.q_sign = q_sign                  # -1: qsetp positive = Q absorbed (as Ridderkerk)
         self.printed = []
+        self.p_fixed = p_fixed                # P at the dispatch, setpoint ignored (PFC not active)
         self.bb, self.brk = Obj("POC"), Obj("BRK")
         self.xnet = Obj("Grid", usetp=1.0)
         self.sc, self.pfc = Obj("SC", qsetp=0.0), Obj("PFC", psetp=0.0)
@@ -151,6 +155,8 @@ class FakePF:
     def solve(self):
         self.n_lf += 1
         p, q = self.pfc.psetp * self.k, self.q_sign * self.sc.qsetp * self.k
+        if self.p_fixed is not None:
+            p = self.p_fixed
         q_cap = math.sqrt(max(SMAX ** 2 - p ** 2, 0.0))
         q = max(-q_cap, min(q_cap, q))
         s = math.hypot(p, q)
@@ -413,3 +419,30 @@ def test_lower_bound_search_stops(monkeypatch):
     with pytest.raises(RuntimeError, match="fail even at Pmax"):
         pl.search_pmax(rfg, lines.append)
     assert len(lines) <= 2 + 3                      # 100, 5, 2.5, 1.25 (>= 1 % = 1.0)
+
+
+def test_check_controls_passes_on_working_model():
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    lines = []
+    pl.check_controls(PMAX, lines.append)
+    assert any("results read" in l for l in lines)
+
+
+def test_check_controls_p_setpoint_ignored():
+    """HVC run: P at the POC stayed at the inverter dispatch (58.8 MW) whatever
+    the setpoint: the check stops with the load flow setting to change."""
+    ns, app = load_eon1(), FakePF(p_fixed=58.8)
+    pl = plant(ns, app)
+    with pytest.raises(RuntimeError, match="According to Secondary Control"):
+        pl.check_controls(71.456, lambda s: None)
+
+
+def test_p_above_setpoint_fails_case():
+    """P must follow the setpoint both ways: 58.6 MW in a 20 % case fails."""
+    ns, app = load_eon1(), FakePF(p_fixed=58.6)
+    pl = plant(ns, app)
+    pl.pmax = 59.0
+    case = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C03"]
+    r = pl.run_point(case, case["p"])
+    assert not pl.acceptable(case, r)
