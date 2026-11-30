@@ -65,9 +65,10 @@ import eon_common as ec                      # noqa: E402
 # SETTINGS
 # ------------------------------------------------------------------------------
 # Station controller Q setpoint sign: +1 = qsetp positive is reactive power
-# supplied (lagging) at the POC, as in the FRT scripts. -1 for a controller
-# with the opposite sign.
-QSETP_SIGN = +1
+# supplied (lagging) at the POC, -1 = the opposite. None = detected from the
+# first load flow with a Q setpoint (if Q comes out mirrored, the sign is
+# flipped and reported).
+QSETP_SIGN = None
 
 # True = only create the study cases (setpoints written), run no load flow
 SETUP_ONLY = False
@@ -131,6 +132,8 @@ class Plant:
         self.f_qsetp = to_mega(self.sc, "qsetp")
         self.f_p = to_mega(self.poc_brk, "m:Psum:bus1")
         self.f_q = to_mega(self.poc_brk, "m:Qsum:bus1")
+        self.qsign = QSETP_SIGN            # None: detected from the first load flow
+        self.notes = []
         self.u_band = [float(x) for x in self.rp.get("inverter_u_range_pu", [0.85, 1.10])]
         self.imax = float(self.rp.get("inverter_imax_pu", 1.0))
 
@@ -154,8 +157,26 @@ class Plant:
 
     def run_point(self, case, p_pu):
         """One load flow at P = p_pu x Pmax and the case's Q target; the recorded values."""
+        r = self._run_point(case, p_pu)
+        if self.qsign is None and r.get("converged") and r.get("q_poc_mvar") is not None:
+            qt = case["q_target"] * self.pmax
+            if abs(qt) > 1e-6 and abs(r["q_poc_mvar"]) > 0.2 * abs(qt):
+                if (r["q_poc_mvar"] > 0) != (qt > 0):
+                    self.qsign = -1
+                    self.notes.append("Station controller Q sign detected: qsetp positive = "
+                                      "reactive power ABSORBED at the POC (qsetp written x -1)")
+                    self.app.PrintPlain("    " + self.notes[-1])
+                    r = self._run_point(case, p_pu)
+                else:
+                    self.qsign = 1
+                    self.notes.append("Station controller Q sign detected: qsetp positive = "
+                                      "reactive power supplied at the POC")
+                    self.app.PrintPlain("    " + self.notes[-1])
+        return r
+
+    def _run_point(self, case, p_pu):
         self.pfc.psetp = p_pu * self.pmax / self.f_psetp
-        self.sc.qsetp = QSETP_SIGN * case["q_target"] * self.pmax / self.f_qsetp
+        self.sc.qsetp = (self.qsign or 1) * case["q_target"] * self.pmax / self.f_qsetp
         ok, n_it = self.solve(case["u"])
         r = {"converged": ok, "u_iter": n_it, "p_setpoint_mw": p_pu * self.pmax,
              "q_setpoint_mvar": case["q_target"] * self.pmax,
@@ -290,8 +311,9 @@ class Plant:
                 if r.get("converged") and r.get("p_poc_mw") is not None:
                     v = self.inverter_violation(r)
                     why += (f": {v}" if v else
-                            f": P {r['p_poc_mw']:.3f} MW, Q {r['q_poc_mvar']:.3f} Mvar, "
-                            f"U {r['u_poc']:.4f} pu")
+                            f": P {r['p_poc_mw']:.3f} MW (set {r['p_final_pu'] * pmax:.3f}), "
+                            f"Q {r['q_poc_mvar']:.3f} Mvar (required "
+                            f"{case['q_target'] * pmax:+.3f}), U {r['u_poc']:.4f} pu")
                 else:
                     why += ": load flow not converged"
                 return False, why
@@ -327,8 +349,9 @@ class Plant:
         if ok:
             return hi, None, log, "the upper bound of the search passes (installed capacity / pmax_search.max_mw)"
         limiting = why
+        floor = 0.01 * hi                    # lowest lower bound tried: 1 % of the upper
         ok, why_lo = trial(lo)
-        while not ok and lo > 0.011 * hi and not ps.get("min_mw"):
+        while not ok and lo / 2.0 >= floor - 1e-12 and not ps.get("min_mw"):
             hi, limiting, lo = lo, why_lo, lo / 2.0
             ok, why_lo = trial(lo)
         if not ok:
@@ -443,7 +466,7 @@ def _run(app):
         try:
             if SETUP_ONLY:
                 pl.pfc.psetp = case["p"] * pl.pmax / pl.f_psetp
-                pl.sc.qsetp = QSETP_SIGN * case["q_target"] * pl.pmax / pl.f_qsetp
+                pl.sc.qsetp = (pl.qsign or 1) * case["q_target"] * pl.pmax / pl.f_qsetp
                 r = {"flags": "setup only"}
             else:
                 r = pl.run_case(case)
@@ -488,7 +511,7 @@ def _run(app):
         "pmax": pmax_info,
         "requirements_file": cfg["requirements"]["file"], "case_table": table,
         "requirements": req, "reactive_power": cfg["reactive_power"],
-        "elements": cfg["elements"], "qsetp_sign": QSETP_SIGN,
+        "elements": cfg["elements"], "qsetp_sign": pl.qsign, "notes": pl.notes,
         "poc_bus1_orientation": pl.orientation, "setup_only": SETUP_ONLY,
         "cases": cases,
     }

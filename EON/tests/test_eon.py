@@ -134,8 +134,10 @@ class FakePF:
     rating (Q priority, P curtailed only by the setpoint); U at the POC =
     external grid setpoint + X_GRID x Q/Pmax."""
 
-    def __init__(self, kw=False):
+    def __init__(self, kw=False, q_sign=1):
         self.k = 1e-3 if kw else 1.0          # project in kW / kvar: setpoints and results
+        self.q_sign = q_sign                  # -1: qsetp positive = Q absorbed (as Ridderkerk)
+        self.printed = []
         self.bb, self.brk = Obj("POC"), Obj("BRK")
         self.xnet = Obj("Grid", usetp=1.0)
         self.sc, self.pfc = Obj("SC", qsetp=0.0), Obj("PFC", psetp=0.0)
@@ -148,7 +150,7 @@ class FakePF:
 
     def solve(self):
         self.n_lf += 1
-        p, q = self.pfc.psetp * self.k, self.sc.qsetp * self.k
+        p, q = self.pfc.psetp * self.k, self.q_sign * self.sc.qsetp * self.k
         q_cap = math.sqrt(max(SMAX ** 2 - p ** 2, 0.0))
         q = max(-q_cap, min(q_cap, q))
         s = math.hypot(p, q)
@@ -167,6 +169,9 @@ class FakePF:
 
     def GetProjectFolder(self, key):
         return None
+
+    def PrintPlain(self, t):
+        self.printed.append(t)
 
 
 def load_eon1():
@@ -191,6 +196,7 @@ def plant(ns, app):
     pl.f_p = ns["to_mega"](app.brk, "m:Psum:bus1")
     pl.f_q = ns["to_mega"](app.brk, "m:Qsum:bus1")
     pl.u_band, pl.imax = [0.85, 1.10], 1.0
+    pl.qsign, pl.notes = None, []
     return pl
 
 
@@ -378,3 +384,32 @@ def test_pmax_limited_by_inverter_terminal_voltage(monkeypatch):
     # (1.10 shown as 1.10 passes) and U_PCC within +/-0.001 pu: 0.95-0.975 MW
     assert 0.95 - 0.002 <= pmax <= 0.975
     assert limiting.startswith("C07") and "Umax" in limiting
+
+
+def test_q_sign_detected_and_flipped():
+    """Station controller with qsetp positive = Q absorbed (Ridderkerk model):
+    the first load flow with a Q target shows a mirrored Q; the sign is
+    flipped, reported, and the case reaches its target."""
+    ns, app = load_eon1(), FakePF(q_sign=-1)
+    pl = plant(ns, app)
+    case = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C01"]
+    r = pl.run_case(case)
+    assert pl.qsign == -1 and "ABSORBED" in pl.notes[0] and app.printed
+    assert r["q_poc_mvar"] == pytest.approx(-0.33 * PMAX) and not r["p_reduced"]
+    r2 = pl.run_case({c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}["C02"])
+    assert r2["q_poc_mvar"] == pytest.approx(0.33 * PMAX)
+
+
+def test_lower_bound_search_stops(monkeypatch):
+    """A plant that never passes: the lower bound is halved down to 1 % of the
+    upper bound only, then the search stops with an error (no endless loop)."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1e-6)    # no capability at all
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.cfg = cfg()
+    pl.cfg["pmax_search"] = {"max_mw": 100.0}
+    rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    lines = []
+    with pytest.raises(RuntimeError, match="fail even at Pmax"):
+        pl.search_pmax(rfg, lines.append)
+    assert len(lines) <= 2 + 3                      # 100, 5, 2.5, 1.25 (>= 1 % = 1.0)
