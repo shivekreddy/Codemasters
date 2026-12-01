@@ -5,12 +5,9 @@
 # eon_1_reactive_power_cases.py) the script runs the case's load flow and
 # lists the loading of every in-service element, grouped:
 #     Transformers, Lines and cables, Generating units, Reactive power compensation
-# Loadings are colour coded (bands in eon_config.yaml, element_check):
-#     yellow  80-90 %     orange  90-100 %     red  100 % and above
 #
-# Output: <paths.root>\EON Results\<EON run>\eon_element_loading.xlsx
-#     Overview      every element (rows) x every case (columns)
-#     one sheet per case, ready to copy into the report
+# Output: <paths.root>\EON Results\<EON run>\eon_element_loading.csv
+#     one row per element, one column per case (loading in %), and the maximum
 #
 # Usage: point a ComPython object at this script and run it from PowerFactory.
 # The scratch cases "EON Pmax search", "EON checks" and "EON sweeps" are skipped.
@@ -36,10 +33,7 @@ GROUPS = [
     ("Reactive power compensation", ["ElmSvs", "ElmShnt"]),
 ]
 SKIP_CASES = ("EON Pmax search", "EON checks", "EON sweeps")
-DEFAULT_BANDS = (80.0, 90.0, 100.0)        # yellow from, orange from, red from [%]
-
-FILL = {"yellow": "FFE699", "orange": "F4B183", "red": "FF8B8B", "head": "D9D9D9",
-        "group": "F2F2F2"}
+REPORT_FROM = 80.0          # output window: elements at or above this loading are counted
 Q_TEXT = {"max_lagging": "Q max lagging", "max_leading": "Q max leading", "zero": "Q 0",
           "small": "|Q| <= 10 % Pmax", "min_0.2_lagging": "Q >= 20 % Pmax",
           "none": "Q 0 (no requirement)", "none_lagging": "Q max lagging (no requirement)"}
@@ -48,20 +42,6 @@ Q_TEXT = {"max_lagging": "Q max lagging", "max_leading": "Q max leading", "zero"
 # ==============================================================================
 # TABLES (pure, no PowerFactory)
 # ==============================================================================
-
-def band(loading, bands):
-    """'red' / 'orange' / 'yellow' / None for a loading in %."""
-    if loading is None:
-        return None
-    y, o, r = bands
-    if loading >= r - 1e-9:
-        return "red"
-    if loading >= o - 1e-9:
-        return "orange"
-    if loading >= y - 1e-9:
-        return "yellow"
-    return None
-
 
 def natural(name):
     """Sort key: 'PV 2' before 'PV 10'."""
@@ -87,111 +67,35 @@ def case_short(sc_name, cases):
     return c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
 
 
-def write_workbook(results, path, bands=DEFAULT_BANDS, label=""):
+def write_csv(results, path):
     """
-    results: [{"case": study case name, "title": str, "short": str,
-               "converged": bool, "groups": [(group, [(name, type, loading %)])]}]
+    One table: Group | Element | Type | loading [%] per case | Max.
+    results: [{"short": column name, "converged": bool,
+               "groups": [(group, [(name, type, loading %)])]}]
+    A case whose load flow did not converge has an empty column.
     """
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    thin = Side(style="thin", color="808080")
-    box = Border(top=thin, bottom=thin, left=thin, right=thin)
-
-    def put(ws, row, col, value, fill=None, bold=False, fmt=None, align="left"):
-        c = ws.cell(row, col, value)
-        c.border = box
-        c.alignment = Alignment(horizontal=align, vertical="center")
-        if fill:
-            c.fill = PatternFill("solid", fgColor=FILL[fill])
-        if bold:
-            c.font = Font(bold=True)
-        if fmt:
-            c.number_format = fmt
-        return c
-
-    def legend(ws, row):
-        y, o, r = bands
-        for k, (f, t) in enumerate((("yellow", f"Loading {y:g} % to {o:g} %"),
-                                    ("orange", f"Loading {o:g} % to {r:g} %"),
-                                    ("red", f"Loading {r:g} % and above"))):
-            c = ws.cell(row + k, 1, t)
-            c.fill = PatternFill("solid", fgColor=FILL[f])
-            c.border = box
-
-    wb = Workbook()
-
-    # Overview: elements x cases
-    ws = wb.active
-    ws.title = "Overview"
-    ws.cell(1, 1, f"Element loading [%] per case {label}".strip()).font = Font(bold=True, size=12)
-    put(ws, 3, 1, "Element", "head", True)
-    put(ws, 3, 2, "Type", "head", True)
-    for j, res in enumerate(results):
-        put(ws, 3, 3 + j, res["short"], "head", True, align="center")
-    put(ws, 3, 3 + len(results), "Max", "head", True, align="center")
-    row = 4
-    for gname, _ in GROUPS:
-        names = {}
-        for res in results:
-            for g, items in res["groups"]:
-                if g == gname:
-                    for n, t, ld in items:
-                        names.setdefault(n, t)
-        if not names:
-            continue
-        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=3 + len(results))
-        put(ws, row, 1, gname, "group", True)
-        row += 1
-        for n in sorted(names, key=natural):
-            put(ws, row, 1, n)
-            put(ws, row, 2, names[n])
-            vals = []
-            for j, res in enumerate(results):
-                ld = next((x[2] for g, items in res["groups"] if g == gname
-                           for x in items if x[0] == n), None)
-                vals.append(ld)
-                put(ws, row, 3 + j, ld if ld is not None else "-", band(ld, bands), fmt="0.0",
-                    align="center")
-            mx = max((v for v in vals if v is not None), default=None)
-            put(ws, row, 3 + len(results), mx if mx is not None else "-", band(mx, bands),
-                True, "0.0", "center")
-            row += 1
-    legend(ws, row + 1)
-    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 28, 22
-    ws.freeze_panes = "C4"
-
-    # One sheet per case
-    used = set()
-    for res in results:
-        name = re.sub(r"[\\/*?:\[\]]", "", res["short"])[:28] or "case"
-        while name in used:
-            name += "_"
-        used.add(name)
-        ws = wb.create_sheet(name)
-        ws.cell(1, 1, res["title"]).font = Font(bold=True, size=12)
-        if not res["converged"]:
-            ws.cell(3, 1, "Load flow did not converge: no loadings.")
-            continue
-        put(ws, 3, 1, "Element", "head", True)
-        put(ws, 3, 2, "Type", "head", True)
-        put(ws, 3, 3, "Loading [%]", "head", True, align="center")
-        row = 4
-        for gname, items in res["groups"]:
-            if not items:
-                continue
-            ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=3)
-            put(ws, row, 1, gname, "group", True)
-            row += 1
-            for n, t, ld in sorted(items, key=lambda x: natural(x[0])):
-                put(ws, row, 1, n)
-                put(ws, row, 2, t)
-                put(ws, row, 3, ld, band(ld, bands), ld is not None and ld >= bands[2] - 1e-9,
-                    "0.0", "center")
-                row += 1
-        legend(ws, row + 1)
-        ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 28, 22
-        ws.column_dimensions["C"].width = 12
-    wb.save(path)
+    import csv
+    cols = [r["short"] for r in results]
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["Group", "Element", "Type"] + cols + ["Max"])
+        for gname, _ in GROUPS:
+            names = {}
+            for res in results:
+                for g, items in res["groups"]:
+                    if g == gname:
+                        for n, t, _ld in items:
+                            names.setdefault(n, t)
+            for n in sorted(names, key=natural):
+                vals = []
+                for res in results:
+                    ld = next((x[2] for g, items in res["groups"] if g == gname
+                               for x in items if x[0] == n), None)
+                    vals.append(ld)
+                mx = max((v for v in vals if v is not None), default=None)
+                w.writerow([gname, n, names[n]]
+                           + ["" if v is None else f"{v:.1f}" for v in vals]
+                           + ["" if mx is None else f"{mx:.1f}"])
 
 
 # ==============================================================================
@@ -226,7 +130,6 @@ def collect(app):
 def run(app):
     cfg = ec.load_yaml(ec.config_path(__file__))
     ecfg = cfg.get("element_check") or {}
-    bands = tuple(float(x) for x in ecfg.get("bands_pct") or DEFAULT_BANDS)
 
     study = app.GetProjectFolder("study")
     folders = study.GetContents("EON_*.IntFolder") or []
@@ -265,12 +168,12 @@ def run(app):
             app.PrintWarn(f"  {res['short']:5s} load flow did not converge")
         elif allv:
             mx = max(allv)
-            n_hi = sum(ld >= bands[0] for ld, _ in allv)
+            n_hi = sum(ld >= REPORT_FROM for ld, _ in allv)
             app.PrintPlain(f"  {res['short']:5s} max {mx[0]:6.1f} % ({mx[1]}), "
-                           f"{n_hi} element(s) at or above {bands[0]:g} %")
+                           f"{n_hi} element(s) at or above {REPORT_FROM:g} %")
 
-    out = os.path.join(ec.results_dir(cfg, "results", tag), "eon_element_loading.xlsx")
-    write_workbook(results, out, bands, f"({tag})")
+    out = os.path.join(ec.results_dir(cfg, "results", tag), "eon_element_loading.csv")
+    write_csv(results, out)
     app.PrintPlain(f"\n  Written: {out}")
 
 

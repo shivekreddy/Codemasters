@@ -81,7 +81,6 @@ paths:
 # ------------------------------------------------------------------------------
 element_check:
   study_folder: null           # Study Cases folder, e.g. "EON_2026-12-01_10-00-00"; null = newest EON_*
-  bands_pct:    [80, 90, 100]  # yellow from, orange from, red from [% loading]
 
 # ------------------------------------------------------------------------------
 # REACTIVE POWER CAPABILITY STUDY SETTINGS
