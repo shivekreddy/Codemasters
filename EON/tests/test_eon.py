@@ -565,3 +565,32 @@ def test_capability_stops_at_inverter_limit():
     assert stop == "Imax" and r["unit_imax_pu"] <= 0.99 + 1e-6
     q_lim = math.sqrt((0.99 * SMAX) ** 2 - PMAX ** 2)
     assert q_lim - 0.45 * PMAX / 2 ** 7 <= -q <= q_lim + 1e-6
+
+
+# ==============================================================================
+# eon_3: element loading
+# ==============================================================================
+
+def test_element_loading_bands_and_workbook(tmp_path):
+    import eon_3_element_loading as e3
+    b = (80.0, 90.0, 100.0)
+    assert [e3.band(x, b) for x in (None, 79.9, 80.0, 89.9, 90.0, 99.9, 100.0, 120.0)] == \
+        [None, None, "yellow", "yellow", "orange", "orange", "red", "red"]
+    assert sorted(["PV 10", "PV 2"], key=e3.natural) == ["PV 2", "PV 10"]
+    cases = [{"id": "C07", "name": "EON C07", "u": 1.1, "p": 1.0, "q_mode": "zero"}]
+    assert e3.case_title("EON C07", cases) == "Case 7: U 1.10 pu, P 100 % Pmax, Q 0"
+    res = [{"case": "EON C07", "title": "Case 7", "short": "7", "converged": True,
+            "groups": [("Transformers", [("TR1", "150/33 kV", 95.0)]),
+                       ("Generating units", [("PV 10", "SUN", 101.0), ("PV 2", "SUN", 85.0)])]},
+           {"case": "EON C08", "title": "Case 8", "short": "8", "converged": False, "groups": []}]
+    out = os.path.join(str(tmp_path), "el.xlsx")
+    e3.write_workbook(res, out)
+    import openpyxl
+    wb = openpyxl.load_workbook(out)
+    assert wb.sheetnames == ["Overview", "7", "8"]
+    ws = wb["7"]
+    vals = [(ws.cell(r, 1).value, ws.cell(r, 3).value, ws.cell(r, 3).fill.fgColor.rgb)
+            for r in range(4, 9)]
+    assert vals[0][0] == "Transformers" and vals[1][1] == 95.0 and vals[1][2].endswith("F4B183")
+    assert vals[3][0] == "PV 2" and vals[3][2].endswith("FFE699")
+    assert vals[4][0] == "PV 10" and vals[4][2].endswith("FF8B8B")

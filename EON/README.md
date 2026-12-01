@@ -57,6 +57,7 @@ EON\
   eon_common.py                        helpers (config, requirements, case list, folders)
   eon_1_reactive_power_cases.py        PowerFactory: create the cases, run the load flows, export
   eon_2_reactive_power_check.py        evaluation: Excel workbook, U-Q and P-Q diagrams, pass/fail
+  eon_3_element_loading.py             element loading per study case, colour coded
   tests\test_eon.py                    tests (no PowerFactory needed)
 ```
 
@@ -190,6 +191,22 @@ smallest margin, and that margin in pu. The info sheet states the tolerances, th
 precision, where the inverter voltage is read and the case 5 basis.
 
 The tolerances are project values in `eon_config.yaml`.
+
+## eon_3 (element loading)
+
+Run it from PowerFactory (ComPython, no settings) after eon_1. For every study case of the newest
+`EON_<timestamp>` run (or `element_check.study_folder`), it runs the case's load flow and lists the
+loading of every in-service element. The scratch cases (Pmax search, checks, sweeps) are skipped.
+
+The groups are transformers, lines and cables, generating units, and reactive power compensation.
+Loadings are colour coded with `element_check.bands_pct`: yellow 80-90 %, orange 90-100 %, red 100 %
+and above.
+
+It writes `<root>\EON Results\<EON run>\eon_element_loading.xlsx`:
+- **Overview:** every element against every case, with the maximum per element.
+- **One sheet per case:** titled e.g. "Case 7: U 1.10 pu, P 100 % Pmax, Q 0", ready to copy into the report.
+
+The output window gives the highest loading per case and the number of elements at or above 80 %.
 
 ## Tests
 
