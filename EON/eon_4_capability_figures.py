@@ -1,0 +1,396 @@
+"""
+EON: reactive power capability, report figures
+==============================================
+Reads one run of eon_1_reactive_power_cases.py (eon_cases.csv +
+eon_manifest.json) and writes the figures for the report:
+
+    <paths.root>\\EON Results\\<EON run>\\Report figures\\
+        fig_uq_overview.png   U-Q/Pmax at maximum capacity: requirement, every
+                              case and the plant capability (main report)
+        fig_pq_overview.png   P-Q/Pmax at U = 1.0 pu (main report)
+        case_<id>.png         one small plot per case (appendix, 4 per page)
+        captions.txt          one caption per figure, to paste under it
+
+The figures carry no title: the figure number and caption go in the report.
+Sized for a 16 cm text width (overviews) and 8 cm (case plots).
+
+Capability line: needs reactive_power.sweeps: true in eon_1 (with the P
+reduction the footnotes allow). Capability bar in the case plots: needs
+reactive_power.case_capability: true. Without them the figures show the
+requirement and the results only.
+
+Usage from PowerFactory: point a ComPython object at this script (no
+settings). Command line:
+    python eon_4_capability_figures.py [<run folder>] [--out <folder>]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.modules.pop("eon_common", None)
+sys.modules.pop("eon_2_reactive_power_check", None)
+import eon_2_reactive_power_check as e2      # noqa: E402
+
+_say = print
+
+INK, MUTED, GRID = "#1f2328", "#6e7781", "#dcdfe3"
+REQ_FILL, REQ_LINE, CAP, LIM = "#e6e9ed", "#4d5560", "#2f6fdb", "#c2410c"
+CM = 1 / 2.54
+LIMIT_TEXT = {"Umax": "inverter Umax", "Umin": "inverter Umin", "Imax": "inverter current",
+              "Smax": "inverter apparent power"}
+Q_CAPTION = {"max_lagging": "Q max lagging", "max_leading": "Q max leading", "zero": "Q 0",
+             "small": "Q between -10 % and 10 % Pmax",
+             "min_0.2_lagging": "Q at least 20 % Pmax lagging", "none": "no Q requirement (Q 0)",
+             "none_lagging": "no Q requirement (Q max lagging)"}
+
+
+# ==============================================================================
+# HELPERS
+# ==============================================================================
+
+def _mpl():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({"font.size": 9, "font.family": "DejaVu Sans", "axes.linewidth": 0.8})
+    return plt
+
+
+def _style(ax):
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(MUTED)
+    ax.tick_params(colors=INK, labelsize=8, length=3)
+    ax.grid(True, color=GRID, lw=0.5)
+    ax.set_axisbelow(True)
+
+
+def _interp(pts, x):
+    import numpy as np
+    pts = sorted(pts)
+    return np.interp(x, [a for a, _ in pts], [b for _, b in pts])
+
+
+def _profiles(man):
+    req, table = man["requirements"], man["case_table"]
+    module = str(man["plant"].get("module", "ppm")).lower()
+    return req["uq_profile"][table], req["pq_profile"]["oppm" if module == "oppm" else "ppm"]
+
+
+def _uq_area(ax, uq):
+    """Required U-Q/Pmax area (Art. 3.19 sub 1, 2), 0.90-1.10 pu."""
+    import numpy as np
+    uu = np.linspace(0.90, 1.10, 300)
+    ax.fill_betweenx(uu, -_interp(uq["absorb"], uu), _interp(uq["supply"], uu), color=REQ_FILL, lw=0)
+    ax.plot(_interp(uq["supply"], uu), uu, color=REQ_LINE, lw=1.2)
+    ax.plot(-_interp(uq["absorb"], uu), uu, color=REQ_LINE, lw=1.2)
+    ax.plot([-_interp(uq["absorb"], 0.90), _interp(uq["supply"], 0.90)], [0.90, 0.90],
+            color=REQ_LINE, lw=1.2)
+
+
+def _pq_area(ax, pq):
+    """Required P-Q/Pmax area (Art. 3.19 sub 5, 6)."""
+    import numpy as np
+    pp = np.linspace(0, 1, 200)
+    ax.fill_betweenx(pp, -_interp(pq["absorb"], pp), _interp(pq["supply"], pp), color=REQ_FILL, lw=0)
+    ax.plot(_interp(pq["supply"], pp), pp, color=REQ_LINE, lw=1.2)
+    ax.plot(-_interp(pq["absorb"], pp), pp, color=REQ_LINE, lw=1.2)
+    ax.plot([-_interp(pq["absorb"], 1.0), _interp(pq["supply"], 1.0)], [1.0, 1.0],
+            color=REQ_LINE, lw=1.2)
+
+
+def case_no(cid):
+    """'C07' -> '7', 'C13A' -> '13A', others unchanged."""
+    return cid[1:].lstrip("0") if cid.startswith("C") and cid[1:2].isdigit() else cid
+
+
+def limiting_id(man):
+    lim = str((man.get("pmax") or {}).get("limiting_case") or "")
+    return lim.split()[0] if lim else None
+
+
+def q_required_marker(r):
+    """Required Q/Pmax of a case for the diamond, or None (range or no requirement)."""
+    mode = r["q_mode"]
+    if mode in ("max_lagging", "max_leading"):
+        return r["q_target_pu"]
+    if mode == "zero":
+        return 0.0
+    if mode == "min_0.2_lagging":
+        return 0.2
+    return None
+
+
+def uses_pq(r):
+    """Case plot on the P-Q/Pmax plane (low P cases) or the U-Q/Pmax plane."""
+    return r["p_target"] < 0.99
+
+
+def _xlim(ax, values):
+    """Symmetric Q axis: +/-0.45 Pmax, wider when the capability reaches further."""
+    m = max([0.40] + [abs(v) for v in values if v is not None])
+    lim = min(0.8, max(0.45, round(m + 0.05, 1)))
+    ax.set_xlim(-lim, lim)
+
+
+def _label(ax, x, y, text):
+    """Case number next to its dot, on the side towards the inside of the area."""
+    if x > 0.05:
+        ax.annotate(text, (x, y), xytext=(-5, 4), textcoords="offset points", fontsize=7.5,
+                    color=INK, ha="right")
+    else:
+        ax.annotate(text, (x, y), xytext=(5, 4), textcoords="offset points", fontsize=7.5,
+                    color=INK, ha="left")
+
+
+# ==============================================================================
+# FIGURES
+# ==============================================================================
+
+def overview(rows, man, out_dir, kind):
+    """kind 'uq': U-Q/Pmax at maximum capacity; 'pq': P-Q/Pmax at U = 1.0 pu."""
+    plt = _mpl()
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    uq, pq = _profiles(man)
+    pmax = float(man["plant"]["pmax_mw"])
+    ok = [r for r in rows if r["converged"] and r.get("q_poc_mvar") is not None]
+    lim_id = limiting_id(man)
+
+    fig, ax = plt.subplots(figsize=(16 * CM, 10.5 * CM))
+    _style(ax)
+    if kind == "uq":
+        _uq_area(ax, uq)
+        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N" and r["p_target"] >= 0.99]
+        y_of = lambda r: r["u_poc"]                                       # noqa: E731
+        sweep, key = "sweep_uq", "u_target"
+        ax.text(0, 0.873, "0.85-0.90 pu: no Q requirement", ha="center", fontsize=7.5, color=MUTED)
+        ax.set_ylim(0.84, 1.115)
+        ax.set_ylabel("Voltage at the POC [pu]")
+    else:
+        _pq_area(ax, pq)
+        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N"
+               and abs(r["u_target"] - 1.0) < 1e-9]                     # cases 1-5
+        y_of = lambda r: r["p_poc_mw"] / pmax                             # noqa: E731
+        sweep, key = "sweep_pq", "p_target"
+        ax.set_ylim(-0.03, 1.06)
+        ax.set_ylabel("P/Pmax at the POC")
+
+    has_cap, xs = False, []
+    sw = sorted([r for r in ok if r["group"] == sweep], key=lambda r: r[key])
+    for d in ("lag", "lead"):
+        pts = [r for r in sw if r["q_mode"].endswith(d)]
+        if pts:
+            ax.plot([r["q_poc_mvar"] / pmax for r in pts], [y_of(r) for r in pts], color=CAP, lw=1.8)
+            xs += [r["q_poc_mvar"] / pmax for r in pts]
+            has_cap = True
+
+    any_fail = False
+    for r in sel:
+        x, y = r["q_poc_mvar"] / pmax, y_of(r)
+        passed = e2.evaluate(r, man)["result"] == "PASS"
+        any_fail |= not passed
+        if passed:
+            ax.plot(x, y, "o", ms=4.5, color=INK, zorder=4)
+        else:
+            ax.plot(x, y, "x", ms=7, mew=1.8, color=INK, zorder=4)
+        _label(ax, x, y, case_no(r["id"]))
+        if r["id"] == lim_id and kind == "uq":
+            ax.plot(x, y, "o", ms=11, mfc="none", mec=LIM, mew=1.4, zorder=5)
+
+    _xlim(ax, xs + [r["q_poc_mvar"] / pmax for r in sel])
+    ax.set_xlabel("Q/Pmax at the POC  (+ supply / lagging)")
+    h = [Patch(color=REQ_FILL, label="Requirement (Art. 3.19)"),
+         Line2D([], [], marker="o", ms=4.5, color=INK, ls="none", label="Simulated case")]
+    if any_fail:
+        h.append(Line2D([], [], marker="x", ms=6, mew=1.8, color=INK, ls="none",
+                        label="Case not fulfilled"))
+    if has_cap:
+        h.append(Line2D([], [], color=CAP, lw=1.8, label="Plant capability"))
+    if kind == "uq" and lim_id and any(r["id"] == lim_id for r in sel):
+        h.append(Line2D([], [], marker="o", ms=9, mfc="none", mec=LIM, mew=1.4, ls="none",
+                        label="Case that limits Pmax"))
+    fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=8,
+               handlelength=1.6, columnspacing=1.4)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    path = os.path.join(out_dir, f"fig_{kind}_overview.png")
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
+    return path, has_cap
+
+
+def case_figure(r, man, out_dir):
+    """One case (appendix): requirement, required Q, result and the capability at
+    that point (U-Q/Pmax plane, or P-Q/Pmax for the low P cases)."""
+    plt = _mpl()
+    from matplotlib.lines import Line2D
+    uq, pq = _profiles(man)
+    pmax = float(man["plant"]["pmax_mw"])
+    conv = r["converged"] and r.get("q_poc_mvar") is not None
+    passed = e2.evaluate(r, man)["result"] == "PASS"
+    pqp = uses_pq(r)
+
+    fig, ax = plt.subplots(figsize=(8 * CM, 7 * CM))
+    _style(ax)
+    if pqp:
+        _pq_area(ax, pq)
+        y_req = r["p_target"]
+        y_res = r["p_poc_mw"] / pmax if conv else y_req
+        ax.set_ylim(-0.03, 1.06)
+        ax.set_ylabel("P/Pmax at the POC", fontsize=8)
+    else:
+        _uq_area(ax, uq)
+        y_req = r["u_target"]
+        y_res = r["u_poc"] if conv else y_req
+        ax.set_ylim(0.84, 1.115)
+        ax.set_ylabel("Voltage at the POC [pu]", fontsize=8)
+
+    h = []
+    lead, lag = r.get("cap_lead_mvar"), r.get("cap_lag_mvar")
+    if lead is not None and lag is not None:
+        ax.plot([lead / pmax, lag / pmax], [y_res, y_res], color=CAP, lw=4, solid_capstyle="butt",
+                alpha=0.9)
+        h.append(Line2D([], [], color=CAP, lw=4, label="Capability"))
+    qr = q_required_marker(r)
+    if qr is not None:
+        ax.plot(qr, y_req, marker="D", ms=7, mfc="white", mec=REQ_LINE, mew=1.2, ls="none", zorder=3)
+        h.insert(0, Line2D([], [], marker="D", ms=6, mfc="white", mec=REQ_LINE, ls="none",
+                           label="Required"))
+    elif r["q_mode"] == "small":
+        ax.plot([-0.1, 0.1], [y_req, y_req], color=REQ_LINE, lw=2.5, solid_capstyle="butt", zorder=3)
+        h.insert(0, Line2D([], [], color=REQ_LINE, lw=2.5, label="Required range"))
+    if conv:
+        q = r["q_poc_mvar"] / pmax
+        if passed:
+            ax.plot(q, y_res, "o", ms=4.5, color=INK, zorder=4)
+        else:
+            ax.plot(q, y_res, "x", ms=7, mew=1.8, color=INK, zorder=4)
+        h.insert(1 if len(h) and h[0].get_label().startswith("Required") else 0,
+                 Line2D([], [], marker="o" if passed else "x", ms=4.5, mew=1.8, color=INK, ls="none",
+                        label="Result" if passed else "Result (not fulfilled)"))
+    _xlim(ax, [None if v is None else v / pmax for v in (lead, lag)]
+          + ([r["q_poc_mvar"] / pmax] if conv else []))
+    ax.set_xlabel("Q/Pmax at the POC", fontsize=8)
+    ax.tick_params(labelsize=7)
+    fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=7,
+               columnspacing=1.0, handlelength=1.4)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    path = os.path.join(out_dir, f"case_{r['id']}.png")
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
+    return path
+
+
+# ==============================================================================
+# CAPTIONS
+# ==============================================================================
+
+def case_caption(r, man):
+    """'Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: inverter Umax,
+    margin 0.0005 pu. This case limits Pmax.'"""
+    e = e2.evaluate(r, man)
+    pmax = float(man["plant"]["pmax_mw"])
+    head = (f"Case {case_no(r['id'])}: U {r['u_target']:.2f} pu, P {r['p_target'] * 100:.0f} %, "
+            f"{Q_CAPTION.get(r['q_mode'], r['q_mode'])}.")
+    if not r["converged"]:
+        return head + " Not fulfilled: load flow not converged."
+    if e["result"] != "PASS":
+        why = [f for f in e["flags"] if not f.startswith("P reduced")]
+        return head + " Not fulfilled: " + "; ".join(why) + "."
+    b = e.get("binding")
+    lim = LIMIT_TEXT.get(b, b)
+    if r.get("p_reduced"):
+        txt = (f" Fulfilled with P reduced to {r['p_poc_mw'] / pmax * 100:.1f} % "
+               f"(footnote {r['footnote']})" + (f"; limiting: {lim}." if b else "."))
+    else:
+        txt = " Fulfilled" + (f"; limiting: {lim}, margin {e['margins'][b]:.4f} pu." if b else ".")
+    if r["id"] == limiting_id(man):
+        txt += " This case limits Pmax."
+    return head + txt
+
+
+def overview_captions(man, has_cap_uq, has_cap_pq):
+    pmax = float(man["plant"]["pmax_mw"])
+    cap = " and plant capability with every inverter limit held" if has_cap_uq else ""
+    uq = (f"U-Q/Pmax at maximum capacity (Pmax = {pmax:.2f} MW): requirement, simulated cases{cap}. "
+          "Cases with a footnote are shown at the reduced P they reached.")
+    pq = ("P-Q/Pmax at U = 1.00 pu: requirement, simulated cases 1-5"
+          + (" and plant capability." if has_cap_pq else ".")
+          + " At full reactive power P may be reduced to 0.93 Pmax (Art. 3.19 sub 7).")
+    return uq, pq
+
+
+# ==============================================================================
+# RUN
+# ==============================================================================
+
+def run(folder: str, out_dir: str) -> int:
+    if not os.path.isfile(os.path.join(folder, "eon_cases.csv")):
+        _say(f"No eon_cases.csv in {folder} (run eon_1_reactive_power_cases.py first).")
+        return 1
+    rows, man = e2.load_run(folder)
+    os.makedirs(out_dir, exist_ok=True)
+    f_uq, cap_uq = overview(rows, man, out_dir, "uq")
+    f_pq, cap_pq = overview(rows, man, out_dir, "pq")
+    c_uq, c_pq = overview_captions(man, cap_uq, cap_pq)
+    lines = [f"{os.path.basename(f_uq)}: {c_uq}", f"{os.path.basename(f_pq)}: {c_pq}", ""]
+    cases = [r for r in rows if r["group"] in ("rfg", "six") and r["id"] != "N"]
+    for r in cases:
+        p = case_figure(r, man, out_dir)
+        lines.append(f"{os.path.basename(p)}: {case_caption(r, man)}")
+    with open(os.path.join(out_dir, "captions.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    if not cap_uq:
+        _say("No capability line: run eon_1 with reactive_power.sweeps: true.")
+    if not any(r.get("cap_lead_mvar") is not None for r in cases):
+        _say("No capability bars in the case plots: run eon_1 with "
+             "reactive_power.case_capability: true.")
+    _say(f"{2 + len(cases)} figures and captions.txt written to:\n  {out_dir}")
+    return 0
+
+
+def default_folders(script_file: str | None = None) -> tuple[str, str]:
+    data, xlsx = e2.default_folders(script_file or __file__)
+    return data, os.path.join(os.path.dirname(xlsx), "Report figures")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="EON reactive power capability report figures")
+    ap.add_argument("folder", nargs="?", default=None)
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args(argv)
+    if a.folder is None:
+        folder, out = default_folders()
+        return run(folder, a.out or out)
+    return run(a.folder, a.out or os.path.join(a.folder, "Report figures"))
+
+
+def _powerfactory_app():
+    try:
+        import powerfactory
+        return powerfactory.GetApplication()
+    except Exception:
+        return None
+
+
+if __name__ == "__main__" or (_powerfactory_app() is not None
+                               and __name__ != "eon_4_capability_figures"):
+    _app = _powerfactory_app()
+    if _app is not None:
+        _say = _app.PrintPlain
+        e2._say, e2._warn = _app.PrintPlain, _app.PrintWarn
+        _app.ClearOutputWindow()
+        try:
+            _folder, _out = default_folders()
+            _app.PrintPlain(f"  Data   : {_folder}\n  Output : {_out}\n")
+            run(_folder, _out)
+        except Exception as _exc:
+            _app.PrintError(f"EON capability figures aborted: {_exc}")
+            raise
+    else:
+        sys.exit(main())

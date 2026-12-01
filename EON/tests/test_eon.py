@@ -300,8 +300,14 @@ def test_check_all_pass_with_sufficient_rating(tmp_path):
     import openpyxl
     wb = openpyxl.load_workbook(out)
     assert wb.sheetnames[0] == "Summary" and "RfG cases" in wb.sheetnames
-    assert os.path.isfile(os.path.join(str(tmp_path), "fig_uq_overview.png"))
-    assert os.path.isfile(os.path.join(str(tmp_path), "case plots", "case_C07.png"))
+    import eon_4_capability_figures as e4
+    figs = os.path.join(str(tmp_path), "Report figures")
+    assert e4.run(str(tmp_path), figs) == 0
+    for f in ("fig_uq_overview.png", "fig_pq_overview.png", "case_C07.png", "case_C03.png",
+              "captions.txt"):
+        assert os.path.isfile(os.path.join(figs, f)), f
+    cap = open(os.path.join(figs, "captions.txt"), encoding="utf-8").read()
+    assert "case_C07.png: Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled" in cap
 
 
 def test_check_fails_with_small_rating(tmp_path):
@@ -588,3 +594,41 @@ def test_element_loading_csv(tmp_path):
     assert rows[0] == ["Group", "Element", "Type", "7", "8", "Max"]
     assert rows[1] == ["Transformers", "TR1", "150/33 kV", "95.0", "", "95.0"]
     assert [r[1] for r in rows[2:]] == ["PV 2", "PV 10"]
+
+
+def test_case_caption_reduced_and_limiting():
+    import eon_4_capability_figures as e4
+    man = {"plant": {"pmax_mw": PMAX}, "reactive_power": cfg()["reactive_power"],
+           "pmax": {"limiting_case": "C07 (U 1.100): Umax"}}
+    base = {"converged": True, "u_poc": 1.0, "u_target": 1.0, "p_target": 1.0,
+            "p_setpoint_mw": 0.98 * PMAX, "footnote": "1", "p_min_allowed": 0.93,
+            "unit_imax_pu": 1.0, "unit_u_min_pu": 1.0, "unit_u_max_pu": 1.02, "flags": ""}
+    r = dict(base, id="C02", q_mode="max_lagging", q_target_pu=0.33, q_poc_mvar=0.331 * PMAX,
+             p_poc_mw=0.98 * PMAX, p_reduced=True)
+    assert e4.case_caption(r, man) == ("Case 2: U 1.00 pu, P 100 %, Q max lagging. Fulfilled with "
+                                       "P reduced to 98.0 % (footnote 1); limiting: inverter current.")
+    r = dict(base, id="C07", u_target=1.1, u_poc=1.1, footnote=None, q_mode="zero", q_target_pu=0.0,
+             q_poc_mvar=0.0, p_poc_mw=PMAX, p_setpoint_mw=PMAX, p_reduced=False,
+             unit_imax_pu=0.9, unit_u_max_pu=1.0995)
+    assert e4.case_caption(r, man) == ("Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: "
+                                       "inverter Umax, margin 0.0005 pu. This case limits Pmax.")
+
+
+def test_sweep_capability_reduces_p_where_footnote_allows(monkeypatch):
+    """U-Q sweep at U 1.0 pu, lagging: at full P a 1.03 Pmax converter reaches
+    only 0.247 Pmax < 0.33; case 2 (footnote 1) allows P down to 0.93, so P is
+    reduced until 0.33 is met and the capability is taken there."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.qsign = 1
+    rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    pt = {"id": "UQ1000lag", "group": "sweep_uq", "name": "s", "u": 1.0, "p": 1.0,
+          "q_mode": "request_lag", "q_target": 0.45, "footnote": None,
+          "p_reduction_allowed": False, "p_min": None}
+    stop, r = pl.sweep_capability(pt, 1, 0.33, rfg)
+    p_exp = math.sqrt((1.03 * PMAX) ** 2 - (0.33 * PMAX) ** 2) / PMAX
+    assert "P reduced" in stop and 0.93 <= r["p_final_pu"] <= p_exp + 1e-9
+    assert r["q_poc_mvar"] >= 0.33 * PMAX - 0.01
+    stop, r = pl.sweep_capability(dict(pt, group="sweep_pq"), 1, 0.33, rfg)
+    assert "P reduced" not in stop and r["q_poc_mvar"] < 0.25 * PMAX      # P-Q sweep: no reduction

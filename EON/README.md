@@ -37,7 +37,7 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
 
    If one fails, the run stops with the reason, for example the load flow setting or the taps.
    The station controller's Q sign is detected automatically.
-5. **Run eon_2** for the workbook: Summary, the Table 4-1 layout, the Pmax search, and the diagrams.
+5. **Run eon_2** for the workbook (Summary, the Table 4-1 layout, the Pmax search) and **eon_4** for the report figures.
 6. **Compare with a reference report.** If the Pmax differs, compare the check lines, the first
    search lines and the report's results table. Things to check:
    - where the report read the inverter voltage: at the terminals, or at the LV station busbar (`inverter_u_busbars`);
@@ -56,8 +56,9 @@ EON\
   netherlands_RfG_reactive_power.yaml  requirements: case tables, U-Q / P-Q profiles, footnotes
   eon_common.py                        helpers (config, requirements, case list, folders)
   eon_1_reactive_power_cases.py        PowerFactory: create the cases, run the load flows, export
-  eon_2_reactive_power_check.py        evaluation: Excel workbook, U-Q and P-Q diagrams, pass/fail
+  eon_2_reactive_power_check.py        evaluation: Excel workbook, pass/fail
   eon_3_element_loading.py             element loading per study case (CSV)
+  eon_4_capability_figures.py          report figures: U-Q / P-Q overviews, one plot per case, captions
   tests\test_eon.py                    tests (no PowerFactory needed)
 ```
 
@@ -160,17 +161,8 @@ Set these in the base case's ComLdf before you run the script:
 Run it from PowerFactory (ComPython, no settings), or from the command line:
 `python eon_2_reactive_power_check.py [<run folder>] [--out <xlsx>]`.
 
-It writes `<root>\EON Results\<EON run>\`:
-- `eon_reactive_power.xlsx`:
-  - Summary first, with fails in red;
-  - RfG cases, Six-point, Sweeps, Diagrams, Case plots and info.
-- Report figures:
-  - `fig_uq_overview.png`: U-Q/Pmax at maximum capacity, with the required area, every case (required Q and result) and the capability line from the sweeps;
-  - `fig_pq_overview.png`: the same at U = 1.0 pu.
-- `case plots\case_<id>.png`, one per case, for the appendices. Each has three panels:
-  - U-Q/Pmax at the case voltage;
-  - P-Q/Pmax at the case P;
-  - a table of the inverter results against their limits, with the limiting quantity in bold.
+It writes `<root>\EON Results\<EON run>\eon_reactive_power.xlsx`: Summary first (fails in red),
+then RfG cases, Six-point, Sweeps, Pmax search and info.
 
 The case table has a **Limiting quantity** column: the inverter quantity closest to its limit and
 its margin, e.g. "Umax, margin 0.0005 pu (sets Pmax)". Where a footnote allowed a P reduction it
@@ -191,6 +183,27 @@ smallest margin, and that margin in pu. The info sheet states the tolerances, th
 precision, where the inverter voltage is read and the case 5 basis.
 
 The tolerances are project values in `eon_config.yaml`.
+
+## eon_4 (report figures)
+
+Run it from PowerFactory (ComPython, no settings) or `python eon_4_capability_figures.py [<run folder>]`.
+It writes `<root>\EON Results\<EON run>\Report figures\`:
+
+| File | Use |
+|---|---|
+| `fig_uq_overview.png` | Main report: U-Q/Pmax at maximum capacity. Requirement (grey), every case (numbered dot), plant capability (blue line), the case that limits Pmax (orange ring). |
+| `fig_pq_overview.png` | Main report: P-Q/Pmax at U = 1.0 pu, cases 1-5. |
+| `case_<id>.png` | Appendix, four per page: one case with the required Q (diamond), the result (dot) and the capability at that point (blue bar). |
+| `captions.txt` | One caption per figure, e.g. "Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: inverter Umax, margin 0.0005 pu. This case limits Pmax." |
+
+The figures have no title: the figure number and caption go in the report. The overviews are 16 cm
+wide and the case plots 8 cm, with 8-9 pt text.
+
+- **Capability line:** run eon_1 with `sweeps: true`. On the U-Q sweep, where full P falls short of
+  the required Q and a footnote allows it, P is reduced as in the cases, so the line shows the
+  allowed operation.
+- **Capability bars:** run eon_1 with `case_capability: true`.
+- Without these options, the figures show the requirement and the results only.
 
 ## eon_3 (element loading)
 

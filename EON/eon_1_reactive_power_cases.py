@@ -300,7 +300,7 @@ class Plant:
         Q requested, from 0 to sweep_q_request x Pmax, capability_iter steps.
         Returns (Q reached [Mvar] or None, what stops it, results there).
         """
-        qmax = float(self.rp.get("sweep_q_request", 0.45))
+        qmax = float(self.rp.get("sweep_q_request", 0.60))
         trial = lambda q: self.run_point(dict(case, q_target=sign * q), p_pu)
         r = trial(qmax)
         lim = self.limit_reached(case, p_pu, r)
@@ -331,6 +331,39 @@ class Plant:
         r.update({k: v for k, v in self.run_point(case, p_pu).items()
                   if k not in ("p_final_pu",)})
         return r
+
+    def sweep_capability(self, case, sign, q_req, rfg_cases):
+        """
+        Capability at one sweep point, as drawn in the report figures. U-Q sweep
+        (P = Pmax): where the Q reached at full P falls short of the required Q
+        q_req [pu of Pmax] and an RfG case at that voltage allows a P reduction
+        (footnote), P is reduced to the highest P that meets q_req (as the
+        cases) and the capability is taken there. Returns (stop reason, results).
+        """
+        q, stop, r = self.capability(case, case["p"], sign)
+        if case["group"] != "sweep_uq" or q_req is None:
+            return stop, r
+        tol = float(self.rp.get("q_tol_mvar", 0.01))
+        if q is not None and abs(q) >= q_req * self.pmax - tol:
+            return stop, r
+        cand = [c for c in rfg_cases if c["p"] >= 0.99 and c["p_reduction_allowed"]
+                and (c["q_target"] > 0) == (sign > 0) and abs(c["q_target"]) > 1e-9]
+        if not cand:
+            return stop, r
+        near = min(cand, key=lambda c: abs(c["u"] - case["u"]))
+        floor = near["p_min"] if near["p_min"] is not None else float(self.rp.get("p_search_min", 0.5))
+        c2 = dict(case, q_mode="max_lagging" if sign > 0 else "max_leading",
+                  q_target=sign * q_req, footnote=near["footnote"],
+                  p_reduction_allowed=True, p_min=floor)
+        rr = self.run_case(c2)
+        if not self.acceptable(c2, rr):
+            return stop, r
+        p_red = rr["p_final_pu"]
+        q2, stop2, r2 = self.capability(case, p_red, sign)
+        if r2 is None:
+            return stop, r
+        r2["p_final_pu"] = p_red
+        return f"{stop2}; P reduced to {p_red * 100:.1f} % (footnote {near['footnote']})", r2
 
     def run_case(self, case):
         """
@@ -714,6 +747,8 @@ def _run(app):
     sweeps = [c for c in cases if c["group"].startswith("sweep")]
     if sweeps and not SETUP_ONLY:
         app.PrintPlain(f"\n  Capability sweeps ({len(sweeps)} points, inverter limits held) in 'EON sweeps'")
+        module = str(cfg["plant"].get("module", "ppm")).lower()
+        rfg_cases = [c for c in cases if c["group"] == "rfg"]
         sc, scen = new_case("EON sweeps")
         try:
             for case in sweeps:
@@ -721,10 +756,13 @@ def _run(app):
                 # sweep direction at which no inverter limit is exceeded
                 try:
                     sign = 1 if case["q_target"] > 0 else -1
-                    q, stop, r = pl.capability(case, case["p"], sign)
+                    q_req = (ec.q_required(req, table, module, case["u"], 1.0,
+                                           "supply" if sign > 0 else "absorb")
+                             if case["u"] >= 0.90 - 1e-9 else None)   # no Q requirement below 0.90 pu
+                    stop, r = pl.sweep_capability(case, sign, q_req, rfg_cases)
                     if r is None:
                         r = {"converged": False}
-                    r.update(p_reduced=False, p_search_steps=0,
+                    r.update(p_reduced="P reduced" in str(stop), p_search_steps=0,
                              flags=f"stopped by: {stop}")
                 except Exception as exc:
                     r = {"converged": False, "flags": f"ERROR {exc}"}
