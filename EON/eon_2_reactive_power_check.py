@@ -275,6 +275,10 @@ def pmax_text(man: dict) -> str:
         if c:
             txt += (f". Contracted Pmax {c:.3f} MW: "
                     + ("met" if p >= c - 1e-9 else f"NOT met ({p - c:+.3f} MW)"))
+        nm = pm.get("non_monotonic_fails_mw")
+        if nm:
+            txt += (". NOTE: Pmax " + ", ".join(f"{x:.3f}" for x in nm) + " MW failed although "
+                    f"{p:.3f} MW passes (pass / fail not monotonic: taps, convergence)")
         if pm.get("voltage_limited"):
             txt += (f". VOLTAGE-LIMITED: below 50 % of the upper bound "
                     f"{pm.get('upper_bound_mw', 0):.3f} MW (check the taps and where the "

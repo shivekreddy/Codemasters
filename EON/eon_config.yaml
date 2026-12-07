@@ -30,11 +30,18 @@ plant:
 # Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
 #   max_mw: null = plant.installed_mw, else the sum of the inverter ratings
 #   min_mw: null = 5 % of max_mw (halved further if that still fails)
-#   tol_mw: null = 0.05 % of max_mw (bracket reported)
+#   tol_mw: null = 0.01 MW (bisection step at the end; bracket reported)
+#   scan_above_mw / scan_step_mw: after the bisection, Pmax values above the
+#           result are tried (e.g. +0.25 ... +2.0 MW) in case a higher Pmax
+#           passes although one in between failed (taps, convergence); a
+#           higher pass is refined to tol_mw. 0 = no scan (each step is one
+#           run of every RfG case)
 pmax_search:
   min_mw: null
   max_mw: null
   tol_mw: null
+  scan_above_mw: 2.0
+  scan_step_mw: 0.25
 
 # ------------------------------------------------------------------------------
 # REQUIREMENTS

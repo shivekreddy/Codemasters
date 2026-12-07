@@ -634,8 +634,11 @@ class Plant:
         voltage in case 7). Upper bound: pmax_search.max_mw, else the
         installed capacity. Lower bound: pmax_search.min_mw, else 5 % of the
         upper bound, halved until it passes (down to 1 % of the upper bound).
-        Bisection to tol_mw (default 0.05 % of the upper bound). The bracket
-        (last pass, first fail) is kept in self.bracket; the last pass is Pmax.
+        Bisection to tol_mw (default 0.01 MW), then a scan of scan_above_mw
+        (default 2 MW) above the result in steps of scan_step_mw (0.25 MW)
+        for a higher Pmax that passes (pass / fail not monotonic, e.g. taps).
+        The bracket (last pass, first fail) is kept in self.bracket; the last
+        pass is Pmax.
         """
         ps = self.cfg.get("pmax_search") or {}
         rfg_cases = [c for c in rfg_cases if c["id"] != "N"]   # reference case: not an RfG case
@@ -645,7 +648,7 @@ class Plant:
                                "pmax_search.max_mw or plant.installed_mw in eon_config.yaml.")
         hi = float(hi)
         lo = float(ps.get("min_mw") or 0.05 * hi)
-        tol = float(ps.get("tol_mw") or 0.0005 * hi)
+        tol = float(ps.get("tol_mw") or 0.01)
         self.search_tol, self.search_hi = tol, hi
         log = []
 
@@ -669,13 +672,43 @@ class Plant:
             raise RuntimeError(f"The RfG cases fail even at Pmax = {lo:.4f} MW "
                                f"({why_lo}). Check the model (taps, setpoints) or "
                                f"lower pmax_search.min_mw.")
-        while hi - lo > tol:
-            mid = 0.5 * (lo + hi)
-            ok, why = trial(mid)
-            if ok:
-                lo = mid
-            else:
-                hi, limiting = mid, why
+        def bisect(lo, hi, limiting):
+            while hi - lo > tol:
+                mid = 0.5 * (lo + hi)
+                ok, why = trial(mid)
+                if ok:
+                    lo = mid
+                else:
+                    hi, limiting = mid, why
+            return lo, hi, limiting
+
+        lo, hi, limiting = bisect(lo, hi, limiting)
+        # Scan above the result: bisection assumes that every Pmax below the
+        # limit passes. With discrete taps (OLTC steps) or a load flow that
+        # just misses, a Pmax can fail while a higher one passes (e.g. 408.0
+        # fails, 409.0 passes). Pmax + scan_step ... + scan_above are tried; a
+        # higher pass is refined by bisection up to the next failing value.
+        scan = float(ps.get("scan_above_mw", 2.0) or 0.0)
+        step = float(ps.get("scan_step_mw") or 0.25)
+        top = self.search_hi
+        if scan > 0:
+            say(f"    Scan above {lo:.4f} MW (step {step:g} MW, up to +{scan:g} MW)")
+            k = 1
+            while k * step <= scan + 1e-9 and lo + k * step < top:
+                trial(lo + k * step)
+                k += 1
+            best = max(p for p, ok, _ in log if ok)
+            if best > lo + 1e-9:
+                fails = [(p, w) for p, ok, w in log if not ok and p > best]
+                hi2, lim2 = min(fails) if fails else (top, limiting)
+                say(f"    A higher Pmax passes ({best:.4f} MW): refined up to {hi2:.4f} MW")
+                lo, hi, limiting = bisect(best, hi2, lim2)
+        below = sorted(p for p, ok, _ in log if not ok and p < lo)
+        self.non_monotonic = below
+        if below:
+            say(f"    NOTE: Pmax {', '.join(f'{p:.4f}' for p in below)} MW failed although "
+                f"{lo:.4f} MW passes: pass / fail is not monotonic near the limit (taps, "
+                "convergence). Check these in the 'Pmax search' sheet of eon_2.")
         self.bracket = (lo, hi)
         return lo, limiting, log, None
 
@@ -785,6 +818,7 @@ def _run(app):
                      "upper_bound_mw": installed,
                      "contracted_mw": float(contracted) if contracted else None,
                      "voltage_limited": bool(installed and pmax < 0.5 * installed),
+                     "non_monotonic_fails_mw": getattr(pl, "non_monotonic", []),
                      "log": [{"pmax_mw": p, "pass": ok, "fail": w} for p, ok, w in log]}
         app.PrintPlain(f"\n  Pmax = {pmax:.3f} MW" + (f"   (limiting: {limiting})" if limiting else
                                                        f"   ({note})"))

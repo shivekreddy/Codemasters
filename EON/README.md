@@ -124,7 +124,13 @@ P and the Q requirement both scale with Pmax, so the script bisects:
 
 - **Upper end:** `pmax_search.max_mw`, else `plant.installed_mw`, else the sum of the inverter ratings in the model.
 - **Lower end:** `pmax_search.min_mw`, else 5 % of the upper end, halved while it fails.
-- **Step:** `tol_mw`, else 0.05 % of the upper end. The bracket (last pass, first fail) is reported and the last pass is Pmax.
+- **Step:** `tol_mw`, else 0.01 MW. The bracket (last pass, first fail) is reported and the last pass is Pmax.
+- **Scan above the result:** bisection assumes every Pmax below the limit passes. With tap steps
+  (OLTC) or a load flow that just misses, a Pmax can fail while a higher one passes (e.g. 408.0 MW
+  fails, 409.0 MW passes), and bisection then stops too low. After the bisection the script tries
+  Pmax + `scan_step_mw` up to + `scan_above_mw` (default 0.25 MW steps up to 2 MW); a higher pass
+  is refined to `tol_mw`. Failing values below the result are printed and noted in the workbook.
+  `scan_above_mw: 0` switches the scan off (each step is one run of every RfG case).
 
 The search runs in a scratch case, "EON Pmax search". The reference case N is not part of the search.
 

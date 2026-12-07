@@ -784,3 +784,26 @@ def test_draft_text_pmax_and_p_reduction(tmp_path):
     assert "Just above it case 7 fails (Umax)." in txt
     assert "contracted Pmax of 200.00 MW is NOT met" in txt
     assert "case 2 to 93.0 % of Pmax (footnote 1: Art. 3.19 sub 7" in txt
+
+
+def test_pmax_search_scan_finds_higher_pass_when_not_monotonic(monkeypatch):
+    """408.0 MW fails (a tap step) but 408.8-409.05 MW passes: bisection alone
+    stops near 407.5; the scan above finds 409.05 within the step."""
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.cfg = cfg()
+    pl.cfg["pmax_search"] = {"min_mw": None, "max_mw": 450.0, "tol_mw": None}
+    ok_at = lambda pm: pm <= 407.5 or 408.8 <= pm <= 409.05             # noqa: E731
+    monkeypatch.setattr(pl, "rfg_passes", lambda cases, pm: (ok_at(pm), None if ok_at(pm) else
+                                                              f"C07 at {pm:.3f}: Umax"))
+    lines = []
+    pmax, limiting, log, _ = pl.search_pmax([], lines.append)
+    assert 409.04 <= pmax <= 409.05 + 1e-9
+    assert pl.bracket[1] - pl.bracket[0] <= 0.01 + 1e-9
+    assert pl.non_monotonic and all(407.5 < p < 408.8 for p in pl.non_monotonic)
+    assert any("not monotonic" in ln for ln in lines)
+    # monotonic plant: no higher pass, result within 0.01 MW of the limit
+    monkeypatch.setattr(pl, "rfg_passes", lambda cases, pm: (pm <= 409.05, None if pm <= 409.05
+                                                              else "C07: Umax"))
+    pmax, *_ = pl.search_pmax([], lambda s: None)
+    assert 409.04 <= pmax <= 409.05 + 1e-9 and pl.non_monotonic == []
