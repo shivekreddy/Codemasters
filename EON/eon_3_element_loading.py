@@ -13,7 +13,6 @@
 # The scratch cases "EON Pmax search", "EON checks" and "EON sweeps" are skipped.
 # ==============================================================================
 
-import json
 import os
 import re
 import sys
@@ -32,7 +31,6 @@ GROUPS = [
     ("Generating units", ["ElmGenstat", "ElmPvsys", "ElmSym"]),
     ("Reactive power compensation", ["ElmSvs", "ElmShnt"]),
 ]
-SKIP_CASES = ("EON Pmax search", "EON checks", "EON sweeps")
 REPORT_FROM = 80.0          # output window: elements at or above this loading are counted
 Q_TEXT = {"max_lagging": "Q max lagging", "max_leading": "Q max leading", "zero": "Q 0",
           "small": "|Q| <= 10 % Pmax", "min_0.2_lagging": "Q >= 20 % Pmax",
@@ -131,25 +129,7 @@ def run(app):
     cfg = ec.load_yaml(ec.config_path(__file__))
     ecfg = cfg.get("element_check") or {}
 
-    study = app.GetProjectFolder("study")
-    folders = study.GetContents("EON_*.IntFolder") or []
-    want = ecfg.get("study_folder")
-    if want:
-        folders = [f for f in folders if f.loc_name == want]
-    if not folders:
-        raise RuntimeError("No EON run folder in Study Cases" + (f" named '{want}'" if want else "")
-                           + ". Run eon_1_reactive_power_cases.py first.")
-    folder = max(folders, key=lambda f: f.loc_name)        # EON_<timestamp>: newest last
-    tag = folder.loc_name
-
-    cases = []
-    man = os.path.join(ec.results_dir(cfg, "raw", tag, create=False), "eon_manifest.json")
-    if os.path.isfile(man):
-        with open(man, "r", encoding="utf-8") as f:
-            cases = json.load(f).get("cases", [])
-    order = {c["name"]: i for i, c in enumerate(cases)}
-    scs = [s for s in folder.GetContents("*.IntCase") or [] if s.loc_name not in SKIP_CASES]
-    scs.sort(key=lambda s: (order.get(s.loc_name, 10 ** 6), natural(s.loc_name)))
+    tag, cases, scs = ec.eon_study_cases(app, cfg, ecfg.get("study_folder"))
     app.PrintPlain(f"  Study cases: Study Cases\\{tag} ({len(scs)} cases)\n")
 
     results = []

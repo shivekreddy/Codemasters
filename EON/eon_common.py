@@ -265,6 +265,38 @@ def generating_units(app, patterns=None) -> list:
     return units
 
 
+SCRATCH_CASES = ("EON Pmax search", "EON checks", "EON sweeps")
+
+
+def eon_study_cases(app, cfg, want=None):
+    """
+    The study cases of one EON run, in case order: (run tag, case definitions
+    from its manifest, [IntCase]). Folder Study Cases\\EON_<timestamp>: want
+    (a folder name) or the newest. The scratch cases (Pmax search, checks,
+    sweeps) are left out.
+    """
+    import json
+    study = app.GetProjectFolder("study")
+    folders = study.GetContents("EON_*.IntFolder") or []
+    if want:
+        folders = [f for f in folders if f.loc_name == want]
+    if not folders:
+        raise RuntimeError("No EON run folder in Study Cases" + (f" named '{want}'" if want else "")
+                           + ". Run eon_1_reactive_power_cases.py first.")
+    folder = max(folders, key=lambda f: f.loc_name)        # EON_<timestamp>: newest last
+    tag = folder.loc_name
+    cases = []
+    man = os.path.join(results_dir(cfg, "raw", tag, create=False), "eon_manifest.json")
+    if os.path.isfile(man):
+        with open(man, "r", encoding="utf-8") as f:
+            cases = json.load(f).get("cases", [])
+    order = {c["name"]: i for i, c in enumerate(cases)}
+    nat = lambda n: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", n)]  # noqa: E731
+    scs = [s for s in folder.GetContents("*.IntCase") or [] if s.loc_name not in SCRATCH_CASES]
+    scs.sort(key=lambda s: (order.get(s.loc_name, 10 ** 6), nat(s.loc_name)))
+    return tag, cases, scs
+
+
 @contextmanager
 def pf_session(app):
     """Output window cleared and the user interface unfrozen even on an error."""

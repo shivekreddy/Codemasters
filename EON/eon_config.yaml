@@ -81,6 +81,14 @@ paths:
 # ------------------------------------------------------------------------------
 element_check:
   study_folder: null           # Study Cases folder, e.g. "EON_2026-12-01_10-00-00"; null = newest EON_*
+                               # (also used by eon_6)
+
+# ------------------------------------------------------------------------------
+# REPORT: single line diagrams per case (eon_6_sld_export.py)
+# ------------------------------------------------------------------------------
+report:
+  sld_diagram: null            # diagram (IntGrfnet) to export; null = the first in Diagrams
+  sld_format:  "png"           # png | pdf | svg | emf
 
 # ------------------------------------------------------------------------------
 # REACTIVE POWER CAPABILITY STUDY SETTINGS
@@ -97,6 +105,11 @@ reactive_power:
   inverter_u_range_pu: [0.85, 1.10]
   inverter_imax_pu:    1.0          # current [pu of rating] (= unit loading / 100)
   inverter_smax_pu:    1.0          # apparent power [pu of the rating in the model, sgn x ngnum]
+  # Inverter P-Q capability from the datasheet / type test, for the inverter
+  # P-Q diagram of eon_4: [[Q, P], ...] in pu of the inverter rating, Q + supply
+  # (lagging), both sides, e.g. [[-0.6, 0], [-0.6, 0.8], [0, 1.0], [0.6, 0.8], [0.6, 0]].
+  # null = the apparent power limit (circle S = inverter_smax_pu).
+  inverter_pq_curve:   null
   # Precision of the terminal voltage check: 3 = strict (1.1004 passes,
   # 1.1006 fails); 2 = as the voltages are reported in the memos, anything
   # shown as 1.10 passes (up to 1.1049). Ridderkerk Rev D used 2 (Table 4-1:

@@ -8,6 +8,10 @@ eon_manifest.json) and writes the figures for the report:
         fig_uq_overview.png   U-Q/Pmax at maximum capacity: requirement, every
                               case and the plant capability (main report)
         fig_pq_overview.png   P-Q/Pmax at U = 1.0 pu (main report)
+        fig_inverter_limits.png  inverter terminal voltage per case in its band,
+                              highest current and apparent power per case
+        fig_inverter_pq.png   most loaded inverter per case on the inverter
+                              P-Q diagram (datasheet curve: inverter_pq_curve)
         case_<id>.png         one small plot per case (appendix, 4 per page)
         captions.txt          one caption per figure, to paste under it
 
@@ -286,6 +290,139 @@ def case_figure(r, man, out_dir):
     return path
 
 
+def inverter_limits_figure(rows, man, out_dir):
+    """Inverter terminal voltage (min to max over all inverters) per case inside
+    the allowed band (left), highest current and apparent power per case
+    against the limit (right). Returns the path, or None without results."""
+    cases = [r for r in rows if r["group"] == "rfg" and r["converged"]
+             and r.get("unit_u_max_pu") is not None]
+    if not cases:
+        return None
+    plt = _mpl()
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    rp = man.get("reactive_power", {})
+    lo, hi = rp.get("inverter_u_range_pu", [0.85, 1.10])
+    ilim, slim = rp.get("inverter_imax_pu", 1.0), rp.get("inverter_smax_pu", 1.0)
+    x = list(range(len(cases)))
+    labels = [case_no(r["id"]) for r in cases]
+
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(16 * CM, 7 * CM))
+    for ax in (a1, a2):
+        _style(ax)
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels, fontsize=6.5 if len(cases) > 12 else 7)
+        ax.set_xlim(-0.6, len(cases) - 0.4)
+        ax.set_xlabel("Case", fontsize=8)
+    a1.axhspan(lo, hi, color=REQ_FILL, lw=0)
+    for y in (lo, hi):
+        a1.axhline(y, color=REQ_LINE, lw=1.0)
+    for i, r in enumerate(cases):
+        umin = r.get("unit_u_min_pu", r["unit_u_max_pu"])
+        a1.plot([i, i], [umin, r["unit_u_max_pu"]], color=INK, lw=1.4)
+        a1.plot([i, i], [umin, r["unit_u_max_pu"]], "o", ms=3.2, color=INK)
+    a1.set_ylim(min(lo, min(r.get("unit_u_min_pu") or lo for r in cases)) - 0.03,
+                max(hi, max(r["unit_u_max_pu"] for r in cases)) + 0.03)
+    a1.set_ylabel("Inverter terminal voltage [pu]", fontsize=8)
+
+    a2.axhline(ilim, color=REQ_LINE, lw=1.0)
+    if abs(slim - ilim) > 1e-9:
+        a2.axhline(slim, color=REQ_LINE, lw=1.0, ls="--")
+    xi = [i for i, r in enumerate(cases) if r.get("unit_imax_pu") is not None]
+    xs = [i for i, r in enumerate(cases) if r.get("unit_smax_pu") is not None]
+    a2.plot(xi, [cases[i]["unit_imax_pu"] for i in xi], "o", ms=4, color=INK, ls="none")
+    a2.plot(xs, [cases[i]["unit_smax_pu"] for i in xs], "o", ms=7, mfc="none", mec=CAP,
+            mew=1.2, ls="none")
+    top = max([ilim, slim] + [cases[i]["unit_imax_pu"] for i in xi]
+              + [cases[i]["unit_smax_pu"] for i in xs])
+    a2.set_ylim(0, top * 1.1)
+    a2.set_ylabel("Highest inverter loading [pu]", fontsize=8)
+
+    h = [Patch(color=REQ_FILL, label=f"Allowed voltage {lo:.2f}-{hi:.2f} pu"),
+         Line2D([], [], marker="o", ms=3.2, color=INK, lw=1.4, label="Min. to max. voltage"),
+         Line2D([], [], marker="o", ms=4, color=INK, ls="none", label="Current"),
+         Line2D([], [], marker="o", ms=7, mfc="none", mec=CAP, mew=1.2, ls="none",
+                label="Apparent power"),
+         Line2D([], [], color=REQ_LINE, lw=1.0, label="Limit")]
+    fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=7.5,
+               handlelength=1.6, columnspacing=1.2)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    path = os.path.join(out_dir, "fig_inverter_limits.png")
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
+    return path
+
+
+def inverter_pq_figure(rows, man, out_dir):
+    """Operating point of the most loaded inverter per case on the inverter
+    P-Q diagram (pu of its rating): the datasheet curve
+    (reactive_power.inverter_pq_curve, [[Q, P], ...]) or, without it, the
+    apparent power limit. Returns (path, from datasheet) or (None, False)."""
+    cases = [r for r in rows if r["group"] == "rfg" and r["converged"]
+             and r.get("unit_smax_p_pu") is not None and r.get("unit_smax_q_pu") is not None]
+    if not cases:
+        return None, False
+    plt = _mpl()
+    import numpy as np
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    rp = man.get("reactive_power", {})
+    curve = rp.get("inverter_pq_curve")
+    smax = rp.get("inverter_smax_pu", 1.0)
+
+    fig, ax = plt.subplots(figsize=(14 * CM, 8.5 * CM))
+    _style(ax)
+    if curve:
+        pts = sorted(([float(q), float(p)] for q, p in curve), key=lambda v: v[1])
+        lag = [(q, p) for q, p in pts if q >= 0]
+        lead = [(q, p) for q, p in pts if q <= 0]
+        qq = [q for q, _ in lead[::-1]] + [q for q, _ in lag]
+        pp = [p for _, p in lead[::-1]] + [p for _, p in lag]
+        ax.fill(qq, pp, color=REQ_FILL, lw=0)
+        ax.plot(qq, pp, color=REQ_LINE, lw=1.2)
+        area = "Inverter capability (datasheet)"
+    else:
+        t = np.linspace(-np.pi / 2, np.pi / 2, 200)
+        ax.fill(np.r_[smax * np.sin(t), 0], np.r_[smax * np.cos(t), 0], color=REQ_FILL, lw=0)
+        ax.plot(smax * np.sin(t), smax * np.cos(t), color=REQ_LINE, lw=1.2)
+        area = f"S = {smax:g} pu of the rating"
+    # cases at (almost) the same point share one dot and one label "1, 6, 12"
+    groups = []
+    for r in cases:
+        q, p = r["unit_smax_q_pu"], r["unit_smax_p_pu"]
+        g = next((g for g in groups if abs(g[0] - q) < 0.02 and abs(g[1] - p) < 0.02), None)
+        if g is None:
+            groups.append([q, p, [case_no(r["id"])]])
+        else:
+            g[2].append(case_no(r["id"]))
+    placed = []
+    for q, p, ids in sorted(groups):
+        ax.plot(q, p, "o", ms=4.5, color=INK, zorder=4)
+        if p > 0.6:                      # near the curve: label below, inside the area,
+            off = -11                    # one line lower where a neighbour's label is
+            while any(abs(q - q2) < 0.12 * (len(ids) + n2) / 2 and abs(p - p2) < 0.1
+                      and o2 == off for q2, p2, n2, o2 in placed):
+                off -= 10
+            placed.append((q, p, len(ids), off))
+            ax.annotate(", ".join(ids), (q, p), xytext=(0, off), textcoords="offset points",
+                        fontsize=7.5, color=INK, ha="center")
+        else:
+            _label(ax, q, p, ", ".join(ids))
+    ax.set_xlim(-1.1, 1.1)
+    ax.set_ylim(-0.03, 1.12)              # figure size keeps the circle round
+    ax.set_xlabel("Q / Srated at the inverter  (+ supply / lagging)", fontsize=8)
+    ax.set_ylabel("P / Srated at the inverter", fontsize=8)
+    h = [Patch(color=REQ_FILL, label=area),
+         Line2D([], [], marker="o", ms=4.5, color=INK, ls="none",
+                label="Most loaded inverter per case")]
+    fig.legend(handles=h, loc="lower center", ncol=2, frameon=False, fontsize=8)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    path = os.path.join(out_dir, "fig_inverter_pq.png")
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
+    return path, bool(curve)
+
+
 # ==============================================================================
 # CAPTIONS
 # ==============================================================================
@@ -339,6 +476,20 @@ def run(folder: str, out_dir: str) -> int:
     f_pq, cap_pq = overview(rows, man, out_dir, "pq")
     c_uq, c_pq = overview_captions(man, cap_uq, cap_pq)
     lines = [f"{os.path.basename(f_uq)}: {c_uq}", f"{os.path.basename(f_pq)}: {c_pq}", ""]
+    rp = man.get("reactive_power", {})
+    band = rp.get("inverter_u_range_pu", [0.85, 1.10])
+    f_lim = inverter_limits_figure(rows, man, out_dir)
+    if f_lim:
+        lines.insert(2, f"{os.path.basename(f_lim)}: Inverter terminal voltage, lowest to "
+                        f"highest over all inverters, against the allowed range "
+                        f"{band[0]:g}-{band[1]:g} pu (left), and the highest inverter current "
+                        f"and apparent power against the limit (right), per case.")
+    f_ipq, sheet = inverter_pq_figure(rows, man, out_dir)
+    if f_ipq:
+        lines.insert(2, f"{os.path.basename(f_ipq)}: Operating point of the most loaded "
+                        "inverter in each case on the inverter P-Q diagram"
+                        + (" (capability from the datasheet)." if sheet else
+                           " (apparent power limit; datasheet curve not given)."))
     cases = [r for r in rows if r["group"] in ("rfg", "six") and r["id"] != "N"]
     for r in cases:
         p = case_figure(r, man, out_dir)
@@ -350,7 +501,8 @@ def run(folder: str, out_dir: str) -> int:
     if not any(r.get("cap_lead_mvar") is not None for r in cases):
         _say("No capability bars in the case plots: run eon_1 with "
              "reactive_power.case_capability: true.")
-    _say(f"{2 + len(cases)} figures and captions.txt written to:\n  {out_dir}")
+    _say(f"{2 + bool(f_lim) + bool(f_ipq) + len(cases)} figures and captions.txt "
+         f"written to:\n  {out_dir}")
     return 0
 
 

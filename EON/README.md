@@ -10,9 +10,9 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
 
 ## Checklist for a new plant
 
-1. **Copy the whole `EON` folder** to the project: `eon_1_reactive_power_cases.py`,
-   `eon_2_reactive_power_check.py`, `eon_common.py`, `eon_config.yaml` and
-   `netherlands_RfG_reactive_power.yaml`. All files must come from the same version.
+1. **Copy the whole `EON` folder** to the project: the six `eon_*` scripts, `eon_common.py`,
+   `eon_config.yaml` and `netherlands_RfG_reactive_power.yaml`. All files must come from the
+   same version.
 2. **`eon_config.yaml`**
    - **Plant data:**
      - `plant.poc_voltage_kv` and `plant.module_type`;
@@ -25,7 +25,9 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
    - **Inverter limits** from the datasheet:
      - `inverter_u_range_pu`, e.g. `[0.85, 1.10]`;
      - `inverter_imax_pu`, normally `1.0`;
-     - `inverter_smax_pu`, normally `1.0`, of the rating in the model (`sgn` x `ngnum`).
+     - `inverter_smax_pu`, normally `1.0`, of the rating in the model (`sgn` x `ngnum`);
+     - `inverter_pq_curve`, the P-Q curve from the datasheet / type test for the inverter P-Q
+       diagram (or null for the S circle).
    - `inverter_u_decimals: 3` (strict) and `inverter_u_busbars: null`: the voltage is checked at the inverter terminals.
 3. **Base case** (load flow command): "Active Power Control: **According to Secondary Control**",
    so the power-frequency controller sets P. Also turn on "Consider reactive power limits" and
@@ -37,7 +39,12 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
 
    If one fails, the run stops with the reason, for example the load flow setting or the taps.
    The station controller's Q sign is detected automatically.
-5. **Run eon_2** for the workbook (Summary, the Table 4-1 layout, the Pmax search) and **eon_4** for the report figures.
+5. **Run the reporting scripts**, in this order:
+   - **eon_2**: workbook (Summary, the Table 4-1 layout, the Pmax search);
+   - **eon_3**: element loading CSV (run before eon_5 so its draft text lists overloads);
+   - **eon_4**: report figures;
+   - **eon_5**: report tables and draft text;
+   - **eon_6**: single line diagram per case for the appendix (set up the diagram first).
 6. **Compare with a reference report.** If the Pmax differs, compare the check lines, the first
    search lines and the report's results table. Things to check:
    - where the report read the inverter voltage: at the terminals, or at the LV station busbar (`inverter_u_busbars`);
@@ -58,11 +65,14 @@ EON\
   eon_1_reactive_power_cases.py        PowerFactory: create the cases, run the load flows, export
   eon_2_reactive_power_check.py        evaluation: Excel workbook, pass/fail
   eon_3_element_loading.py             element loading per study case (CSV)
-  eon_4_capability_figures.py          report figures: U-Q / P-Q overviews, one plot per case, captions
+  eon_4_capability_figures.py          report figures: U-Q / P-Q overviews, inverter limits, inverter
+                                       P-Q diagram, one plot per case, captions
+  eon_5_report_tables.py               report tables (CSV) and draft summary text
+  eon_6_sld_export.py                  PowerFactory: single line diagram with results per case
   tests\test_eon.py                    tests (no PowerFactory needed)
 ```
 
-Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to determine Pmax. Both scripts read `eon_config.yaml` from their own folder.
+Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to determine Pmax. Every script reads `eon_config.yaml` from its own folder.
 
 ## Cases
 
@@ -140,7 +150,12 @@ checked.
 5. It records:
    - at the POC: U, P and Q (export positive; a load-oriented POC breaker is detected and flipped);
    - for the generating units: maximum loading, and minimum and maximum terminal voltage;
-   - the transformer tap positions.
+   - the transformer tap positions (two- and three-winding);
+   - the P and Q of the most loaded inverter, for the inverter P-Q diagram.
+
+Once per run it also reads the plant data into the manifest (`model`): inverters (number, type,
+rating, voltage, rated current), transformers (type, rating) and cables (LV and MV/HV, number and
+length), plus the base case taps.
 
 Output: `<root>\EON Reactive Power\<EON run>\eon_cases.csv` and `eon_manifest.json`.
 
@@ -193,6 +208,8 @@ It writes `<root>\EON Results\<EON run>\Report figures\`:
 |---|---|
 | `fig_uq_overview.png` | Main report: U-Q/Pmax at maximum capacity. Requirement (grey), every case (numbered dot), plant capability (blue line), the case that limits Pmax (orange ring). |
 | `fig_pq_overview.png` | Main report: P-Q/Pmax at U = 1.0 pu, cases 1-5. |
+| `fig_inverter_limits.png` | Main report: inverter terminal voltage per case (lowest to highest over all inverters) in the allowed band, and the highest current and apparent power per case against the limit. |
+| `fig_inverter_pq.png` | Main report: the most loaded inverter in each case on the inverter P-Q diagram (datasheet curve from `inverter_pq_curve`, else the S circle). Cases at the same point share one label. |
 | `case_<id>.png` | Appendix, four per page: one case with the required Q (diamond), the result (dot) and the capability at that point (blue bar). |
 | `captions.txt` | One caption per figure, e.g. "Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: inverter Umax, margin 0.0005 pu. This case limits Pmax." |
 
@@ -217,6 +234,33 @@ It writes `<root>\EON Results\<EON run>\eon_element_loading.csv`:
 - one column per case with the loading in %, and the maximum over all cases.
 
 The output window gives the highest loading per case and the number of elements at or above 80 %.
+
+## eon_5 (report tables and draft text)
+
+Run it from PowerFactory (ComPython, no settings) or `python eon_5_report_tables.py [<run folder>]`.
+It writes `<root>\EON Results\<EON run>\Report tables\`, laid out as in the report so the CSVs can
+be pasted into Word:
+
+| File | Content |
+|---|---|
+| `table_1_scenarios.csv` | Cases in % of Pmax: voltage, P (with footnote), Q, remark. |
+| `table_2_targets.csv` | The same in MW / Mvar at this Pmax. |
+| `table_3_results_poc.csv` | Target and simulated U (kV), P and Q at the POC; reduced P marked with its footnote, e.g. 62.03 ¹⁾. |
+| `table_4_results_inverters.csv` | At the inverter terminals: max / min voltage (V), max current (A), max apparent power (MVA), and the same in pu. V, A and MVA only when every inverter has the same rating. |
+| `table_5_taps.csv` | Tap position of every transformer per case. |
+| `table_6_plant_data.csv` | Plant data for the model description: inverters, transformers, cables, limits, requirements. |
+| `notes.txt` | Footnotes and inverter limits (pu and V / A) to put under the tables. |
+| `draft_text.txt` | Draft summary / conclusion: compliance at Pmax, P reductions, inverter voltage / current / S extremes and the smallest margin, taps (OLTC range, fixed positions), elements above 100 % loading (from eon_3). Check and edit before use. |
+
+## eon_6 (single line diagrams)
+
+Run it from PowerFactory with the graphics window open. Set up the single line diagram once as it
+should appear in the report (result boxes, colouring by loading, zoom), and name it in
+`report.sld_diagram` (null = the first diagram). For each case of the newest run (or
+`element_check.study_folder`) it activates the case, opens the diagram, runs the load flow and
+exports it to `<root>\EON Results\<EON run>\Single line diagrams\sld_<case>.png` (format:
+`report.sld_format`), with `captions.txt`. Export uses `ComWr.ExportGraphicTab`; on versions
+without it, the open graphic is written as WMF.
 
 ## Tests
 

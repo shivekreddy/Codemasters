@@ -632,3 +632,155 @@ def test_sweep_capability_reduces_p_where_footnote_allows(monkeypatch):
     assert r["q_poc_mvar"] >= 0.33 * PMAX - 0.01
     stop, r = pl.sweep_capability(dict(pt, group="sweep_pq"), 1, 0.33, rfg)
     assert "P reduced" not in stop and r["q_poc_mvar"] < 0.25 * PMAX      # P-Q sweep: no reduction
+
+
+# ==============================================================================
+# Report tables (eon_5), inverter figures (eon_4), model data (eon_1), SLD (eon_6)
+# ==============================================================================
+
+MODEL = {"n_unit_objects": 14, "n_inverters": 203, "installed_mva": 203 * 0.352,
+         "inverters": [{"type": "SG350HX", "count": 203, "s_mva": 0.352, "u_kv": 0.8,
+                        "i_a": 0.352 / (math.sqrt(3) * 0.8) * 1000}],
+         "transformers": [{"name": "TR HV", "class": "ElmTr2", "type": "110/33 kV", "s_mva": 80.0,
+                           "u_kv": [110.0, 33.0]}]
+                         + [{"name": f"TS{i}", "class": "ElmTr3", "type": "33/0.8/0.8",
+                             "s_mva": 6.3, "u_kv": [33.0, 0.8, 0.8]} for i in range(1, 12)],
+         "lines": {"LV": {"count": 28, "length_km": 5.1}, "MV/HV": {"count": 15, "length_km": 30.0}}}
+
+
+def report_run(tmp_path):
+    """A run of the fake plant with the inverter operating point, taps (OLTC
+    moving, LV taps fixed) and the plant data in the manifest."""
+    rows, cases = simulated_rows(1.06 * PMAX)
+    for k, r in enumerate(rows):
+        if r.get("p_poc_mw") is None:
+            continue
+        p, q = float(r["p_poc_mw"]) / SMAX, float(r["q_poc_mvar"]) / SMAX
+        r.update(unit_smax_p_pu=p, unit_smax_q_pu=q, unit_smax_pu=math.hypot(p, q),
+                 taps=json.dumps({"TR HV": k % 3, "TS1": 1, "TS10": 1}))
+    write_run(str(tmp_path), rows, cases)
+    mp = os.path.join(str(tmp_path), "eon_manifest.json")
+    man = json.load(open(mp))
+    man["model"] = MODEL
+    man["plant"]["poc_voltage_kv"] = 110.0
+    json.dump(man, open(mp, "w"))
+    return str(tmp_path)
+
+
+def test_report_tables(tmp_path):
+    import eon_5_report_tables as e5
+    folder = report_run(tmp_path)
+    ld = os.path.join(folder, "load.csv")
+    with open(ld, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["Group", "Element", "Type", "1", "2", "Max"])
+        w.writerow(["Transformers", "TS10", "33/0.8/0.8", "104.1", "99.0", "104.1"])
+        w.writerow(["Transformers", "TS3", "33/0.8/0.8", "95.0", "", "95.0"])
+    out = os.path.join(folder, "Report tables")
+    assert e5.run(folder, out, ld) == 0
+
+    def tab(name):
+        with open(os.path.join(out, name), encoding="utf-8-sig") as f:
+            return list(csv.reader(f))
+    t1 = {r[0]: r for r in tab("table_1_scenarios.csv")}
+    assert t1["1"][2] == "100 % of Pmax¹⁾" and t1["1"][3] == "-33 % of Pmax"
+    assert t1["5"][3] == "-10 % to +10 % of Pmax" and t1["N"][3] == "0 % of Pmax"
+    t2 = {r[0]: r for r in tab("table_2_targets.csv")}
+    assert t2["2"][2] == f"{PMAX:.2f}¹⁾" and t2["2"][3] == f"{0.33 * PMAX:+.2f}"
+    t3 = {r[0]: r for r in tab("table_3_results_poc.csv")}
+    assert t3["7"][4] == "121.00" and t3["7"][7] == "Yes"
+    t4 = tab("table_4_results_inverters.csv")
+    assert t4[0][3] == "Max. voltage [V]"
+    r7 = next(r for r in t4 if r[0] == "7")
+    assert float(r7[3]) == pytest.approx(float(r7[7]) * 800, abs=1)
+    t5 = tab("table_5_taps.csv")
+    assert [r[0] for r in t5[1:]] == ["TR HV", "TS1", "TS10"]
+    t6 = {r[0]: r[1] for r in tab("table_6_plant_data.csv")}
+    assert t6["Inverters"].startswith("203 x SG350HX, 352 kVA, 800 V, 254.0 A")
+    assert t6["Transformers, three-winding"] == "11 x 33/0.8/0.8, 6.3 MVA, 33/0.8/0.8 kV"
+    assert "average 182 m" in t6["Cables / lines, LV"]
+    txt = open(os.path.join(out, "draft_text.txt"), encoding="utf-8").read()
+    assert "All 14 cases fulfil the requirement" in txt
+    assert "TS10 (104.1 % in case 1)" in txt and "TS3" not in txt
+    assert "tap changer of TR HV" in txt and "2 transformer(s) at tap position 1" in txt
+    assert chr(0x2014) not in txt and chr(0x2013) not in txt
+    notes = open(os.path.join(out, "notes.txt"), encoding="utf-8").read()
+    assert "(680-880 V of 800 V)" in notes
+
+
+def test_inverter_base_mixed_ratings_gives_pu_only():
+    import eon_5_report_tables as e5
+    man = {"model": {"inverters": [{"s_mva": 0.352, "u_kv": 0.8}, {"s_mva": 0.2, "u_kv": 0.8}]}}
+    assert e5.inverter_base(man) is None
+    assert e5.inverter_base({}) is None
+
+
+def test_inverter_figures(tmp_path):
+    import eon_4_capability_figures as e4
+    folder = report_run(tmp_path)
+    out = os.path.join(folder, "figs")
+    assert e4.run(folder, out) == 0
+    for f in ("fig_inverter_limits.png", "fig_inverter_pq.png"):
+        assert os.path.isfile(os.path.join(out, f)), f
+    cap = open(os.path.join(out, "captions.txt"), encoding="utf-8").read()
+    assert "fig_inverter_pq.png: Operating point" in cap and "datasheet curve not given" in cap
+    rows, man = e2.load_run(folder)
+    man["reactive_power"]["inverter_pq_curve"] = [[-0.6, 0], [-0.6, 0.8], [0, 1.0], [0.6, 0.8],
+                                                  [0.6, 0]]
+    assert e4.inverter_pq_figure(rows, man, out)[1] is True
+
+
+def test_taps_and_model_summary_read_from_model():
+    ns = load_eon1()
+
+    class T(Obj):
+        def __init__(self, name, cls, **a):
+            super().__init__(name, **a)
+            self.cls = cls
+
+        def GetClassName(self):
+            return self.cls
+    term = lambda kv: types.SimpleNamespace(cterm=types.SimpleNamespace(uknom=kv))  # noqa: E731
+    tr2 = T("TR HV", "ElmTr2", nntap=3, typ_id=types.SimpleNamespace(
+        loc_name="110/33", strn=80.0, utrn_h=110.0, utrn_l=33.0))
+    tr3 = T("TS1", "ElmTr3", n3tap_h=1, typ_id=types.SimpleNamespace(
+        loc_name="33/0.8/0.8", strn3_h=6.3, utrn3_h=33.0, utrn3_m=0.8, utrn3_l=0.8))
+    g = T("TS1 PV", "ElmGenstat", sgn=0.352, ngnum=15, bus1=term(0.8),
+          typ_id=types.SimpleNamespace(loc_name="SG350HX"))
+    lv = T("LV1", "ElmLne", dline=0.182, bus1=term(0.8))
+    mv = T("MV1", "ElmLne", dline=3.0, bus1=term(33.0))
+    objs = {"*.ElmTr2": [tr2], "*.ElmTr3": [tr3], "*.ElmGenstat": [g], "*.ElmLne": [lv, mv]}
+    app = types.SimpleNamespace(GetCalcRelevantObjects=lambda p: objs.get(p, []))
+    assert ns["tap_positions"](app) == {"TR HV": 3, "TS1": 1}
+    m = ns["model_summary"](app)
+    assert m["n_inverters"] == 15 and m["installed_mva"] == pytest.approx(15 * 0.352)
+    assert m["inverters"][0]["i_a"] == pytest.approx(254.0, abs=0.1)
+    assert [t["class"] for t in m["transformers"]] == ["ElmTr2", "ElmTr3"]
+    assert m["lines"]["LV"] == {"count": 1, "length_km": 0.182}
+    assert m["lines"]["MV/HV"]["count"] == 1
+
+
+def test_sld_names_and_captions():
+    import eon_6_sld_export as e6
+    cases = [{"id": "C07", "name": "EON C07 U1.100 P100 zero", "u": 1.1, "p": 1.0, "q_mode": "zero"},
+             {"id": "N", "name": "EON N", "u": 1.0, "p": 1.0, "q_mode": "zero"}]
+    assert e6.file_id("EON C07 U1.100 P100 zero", cases) == "C07"
+    assert e6.file_id("My case 1/2", cases) == "My_case_1_2"
+    assert e6.caption("EON C07 U1.100 P100 zero", cases) == (
+        "Single line diagram with load flow results, case 7: U 1.10 pu, P 100 % Pmax, Q 0.")
+    assert "reference case N" in e6.caption("EON N", cases)
+
+
+def test_draft_text_pmax_and_p_reduction(tmp_path):
+    import eon_5_report_tables as e5
+    rows, man = e2.load_run(report_run(tmp_path))
+    man["pmax"] = {"mode": "determined", "tol_mw": 0.05, "limiting_case": "C07 (U 1.100): Umax",
+                   "contracted_mw": 200.0}
+    for r in rows:
+        if r["id"] == "C02":
+            r.update(p_reduced=True, p_poc_mw=0.93 * PMAX)
+    txt = e5.draft_text(rows, man)
+    assert "Pmax is the highest value at which every case passes (search step 0.05 MW)." in txt
+    assert "Just above it case 7 fails (Umax)." in txt
+    assert "contracted Pmax of 200.00 MW is NOT met" in txt
+    assert "case 2 to 93.0 % of Pmax (footnote 1: Art. 3.19 sub 7" in txt

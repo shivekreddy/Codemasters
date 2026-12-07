@@ -36,13 +36,17 @@
 #     terminal voltages are too high at nominal tap);
 #   * where the case's footnote allows it (Art. 3.19 sub 3 and 7, Art. 3.15
 #     sub 9a), reduces P to the highest P that fulfils the requirement;
-#   * records U, P, Q at the POC, inverter Umin / Umax / Imax, transformer taps.
+#   * records U, P, Q at the POC, inverter Umin / Umax / Imax / Smax (and the
+#     P and Q of the most loaded inverter), transformer taps (2W and 3W).
+# The plant data for the report (inverters, transformers, cables) is read once
+# into the manifest ("model").
 # The capability sweeps run in one extra case ("EON sweeps").
 #
 # Output:  <paths.root>\EON Reactive Power\<EON run>\
 #            eon_cases.csv          one row per load flow case
 #            eon_manifest.json      settings, Pmax, elements, case definitions
-# Then run eon_2_reactive_power_check.py (Excel, U-Q / P-Q diagrams, pass/fail).
+# Then: eon_2 (workbook, pass / fail), eon_3 (element loading), eon_4 (report
+# figures), eon_5 (report tables and draft text), eon_6 (single line diagrams).
 #
 # Usage: edit eon_config.yaml in this folder, point a ComPython object at this
 # script and run it from PowerFactory. Needs PyYAML in PowerFactory's Python.
@@ -82,7 +86,8 @@ FIELDS = ["id", "group", "case", "name", "u_target", "p_target", "q_mode",
           "q_target_pu", "footnote", "p_min_allowed", "converged", "u_poc",
           "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "q_setpoint_mvar",
           "xnet_usetp", "p_final_pu", "p_reduced", "p_search_steps",
-          "unit_imax_pu", "unit_smax_pu", "unit_smax_name", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
+          "unit_imax_pu", "unit_smax_pu", "unit_smax_name", "unit_smax_p_pu",
+          "unit_smax_q_pu", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
           "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units",
           "cap_lead_mvar", "cap_lag_mvar", "cap_lead_limit", "cap_lag_limit",
           "taps", "flags"]
@@ -113,6 +118,79 @@ def attr(obj, name, default=None):
         return default if v is None else v
     except Exception:
         return default
+
+
+def tap_positions(app):
+    """{transformer: tap position} of every in-service ElmTr2 / ElmTr3 after the
+    load flow (OLTC included; ElmTr3: the HV winding tap)."""
+    taps = {}
+    for cls, a in (("ElmTr2", "nntap"), ("ElmTr3", "n3tap_h")):
+        for t in app.GetCalcRelevantObjects(f"*.{cls}") or []:
+            if not getattr(t, "outserv", 0):
+                taps[t.loc_name] = attr(t, "c:" + a, getattr(t, a, None))
+    return taps
+
+
+def _terminal_kv(obj, cub="bus1"):
+    """Nominal voltage [kV] of the terminal at a cubicle of obj, or None."""
+    try:
+        return float(getattr(getattr(obj, cub), "cterm").uknom)
+    except Exception:
+        return None
+
+
+def model_summary(app, patterns=None):
+    """
+    Plant data for the report (model description): generating units (number of
+    inverters = sum of ngnum, rating, nominal voltage, rated current),
+    transformers (2W / 3W, type, rating, tap) and cables / lines (number and
+    length, LV below 1 kV and MV / HV). Read from the active study case.
+    """
+    units = ec.generating_units(app, patterns)
+    inv, kinds = 0, {}
+    for g in units:
+        n = int(getattr(g, "ngnum", 1) or 1)
+        inv += n
+        try:
+            s = float(getattr(g, "sgn")) * to_mega(g, "sgn")
+        except Exception:
+            s = None
+        u = _terminal_kv(g)
+        typ = getattr(g, "typ_id", None)
+        key = (typ.loc_name if typ else g.GetClassName(), s, u)
+        kinds[key] = kinds.get(key, 0) + n
+    inverters = []
+    for (typ, s, u), n in sorted(kinds.items(), key=lambda x: -x[1]):
+        i_a = (s / (math.sqrt(3) * u) * 1000.0) if s and u else None
+        inverters.append({"type": typ, "count": n, "s_mva": s, "u_kv": u, "i_a": i_a})
+    trafos = []
+    for cls in ("ElmTr2", "ElmTr3"):
+        for t in app.GetCalcRelevantObjects(f"*.{cls}") or []:
+            if getattr(t, "outserv", 0):
+                continue
+            typ = getattr(t, "typ_id", None)
+            if cls == "ElmTr2":
+                s = getattr(typ, "strn", None) if typ else None
+                uu = [getattr(typ, "utrn_h", None), getattr(typ, "utrn_l", None)] if typ else []
+            else:
+                s = getattr(typ, "strn3_h", None) if typ else None
+                uu = ([getattr(typ, "utrn3_h", None), getattr(typ, "utrn3_m", None),
+                       getattr(typ, "utrn3_l", None)] if typ else [])
+            trafos.append({"name": t.loc_name, "class": cls,
+                           "type": typ.loc_name if typ else "",
+                           "s_mva": s, "u_kv": [x for x in uu if x is not None]})
+    lines = {"LV": [0, 0.0], "MV/HV": [0, 0.0]}
+    for ln in app.GetCalcRelevantObjects("*.ElmLne") or []:
+        if getattr(ln, "outserv", 0):
+            continue
+        u = _terminal_kv(ln)
+        key = "LV" if u is not None and u < 1.0 else "MV/HV"
+        lines[key][0] += 1
+        lines[key][1] += float(getattr(ln, "dline", 0.0) or 0.0)
+    return {"n_unit_objects": len(units), "n_inverters": inv, "inverters": inverters,
+            "installed_mva": sum((x["s_mva"] or 0.0) * x["count"] for x in inverters),
+            "transformers": trafos,
+            "lines": {k: {"count": n, "length_km": L} for k, (n, L) in lines.items()}}
 
 
 class Plant:
@@ -220,18 +298,18 @@ class Plant:
             pg = attr(g, "m:Psum:bus1")
             qg = attr(g, "m:Qsum:bus1")
             if sn > 0 and pg is not None and qg is not None:
-                ss.append((math.hypot(pg * to_mega(g, "m:Psum:bus1"),
-                                      qg * to_mega(g, "m:Qsum:bus1")) / sn, g.loc_name))
+                pp = pg * to_mega(g, "m:Psum:bus1") / sn
+                qq = qg * to_mega(g, "m:Qsum:bus1") / sn
+                ss.append((math.hypot(pp, qq), g.loc_name, pp, qq))
         if ss:
-            r["unit_smax_pu"], r["unit_smax_name"] = max(ss)
+            # the most loaded unit; its P and Q [pu of its rating] for the
+            # inverter PQ diagram (eon_4)
+            (r["unit_smax_pu"], r["unit_smax_name"],
+             r["unit_smax_p_pu"], r["unit_smax_q_pu"]) = max(ss)
         if uu:
             r["unit_u_min_pu"], r["unit_u_min_name"] = min(uu)
             r["unit_u_max_pu"], r["unit_u_max_name"] = max(uu)
-        taps = {}
-        for t in self.app.GetCalcRelevantObjects("*.ElmTr2") or []:
-            if not getattr(t, "outserv", 0):
-                taps[t.loc_name] = attr(t, "c:nntap", getattr(t, "nntap", None))
-        r["taps"] = json.dumps(taps)
+        r["taps"] = json.dumps(tap_positions(self.app))
         return r
 
     def acceptable(self, case, r):
@@ -676,6 +754,7 @@ def _run(app):
 
     # --- Step 1: Pmax --------------------------------------------------------
     pmax_info = {"mode": "given", "pmax_mw": pl.pmax}
+    model = None
     if SETUP_ONLY and pl.pmax is None:
         raise RuntimeError("SETUP_ONLY needs a value in plant.pmax_mw (no search).")
     if not SETUP_ONLY:
@@ -684,6 +763,11 @@ def _run(app):
             p_ref = pl.pmax or pl.unit_rating_mw() or 1.0
             app.PrintPlain("  Checks (P control, generating unit results)")
             pl.check_controls(p_ref, app.PrintPlain)
+            try:
+                model = model_summary(app, pl.patterns)
+                model["taps_base"] = tap_positions(app)
+            except Exception as exc:
+                app.PrintWarn(f"    model summary not read: {exc}")
             if pl.pmax is None:
                 app.PrintPlain("\n  Step 1: Pmax search (highest Pmax at which every RfG case passes)")
                 pmax, limiting, log, note = pl.search_pmax(
@@ -783,6 +867,7 @@ def _run(app):
         "requirements": req, "reactive_power": cfg["reactive_power"],
         "elements": cfg["elements"], "qsetp_sign": pl.qsign, "notes": pl.notes,
         "poc_bus1_orientation": pl.orientation, "setup_only": SETUP_ONLY,
+        "model": model,
         "cases": cases,
     }
     with open(os.path.join(out_dir, "eon_manifest.json"), "w", encoding="utf-8") as f:

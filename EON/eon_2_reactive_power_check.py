@@ -10,7 +10,7 @@ eon_manifest.json) and writes freq-style results:
         Six-point    the six-point procedure
         Sweeps       capability sweeps (information)
         info         basis, tolerances, assumptions
-Report figures: eon_4_capability_figures.py.
+Report figures: eon_4_capability_figures.py. Report tables: eon_5_report_tables.py.
 
 Requirements: NBNL RfG compliance verification v2.0, 4.2.8; Netcode
 elektriciteit Art. 3.19 sub 1-9, Art. 3.15 sub 9a (in the requirements file
@@ -65,7 +65,8 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
             for k in ("u_target", "p_target", "q_target_pu", "p_min_allowed", "u_poc",
                       "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "p_final_pu",
                       "unit_loading_max_pct", "unit_u_min_pu", "unit_u_max_pu", "unit_imax_pu",
-                      "unit_smax_pu", "q_setpoint_mvar", "cap_lead_mvar", "cap_lag_mvar"):
+                      "unit_smax_pu", "unit_smax_p_pu", "unit_smax_q_pu", "q_setpoint_mvar",
+                      "cap_lead_mvar", "cap_lag_mvar"):
                 r[k] = _f(r.get(k))
             r["converged"] = str(r.get("converged")).lower() == "true"
             r["p_reduced"] = str(r.get("p_reduced")).lower() == "true"
