@@ -86,7 +86,7 @@ FIELDS = ["id", "group", "case", "name", "u_target", "p_target", "q_mode",
           "q_target_pu", "footnote", "p_min_allowed", "converged", "u_poc",
           "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "q_setpoint_mvar",
           "xnet_usetp", "p_final_pu", "p_reduced", "p_search_steps",
-          "unit_imax_pu", "unit_smax_pu", "unit_smax_name", "unit_smax_p_pu",
+          "unit_imax_pu", "unit_imax_name", "unit_imax_basis", "unit_smax_pu", "unit_smax_name", "unit_smax_p_pu",
           "unit_smax_q_pu", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
           "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units",
           "cap_lead_mvar", "cap_lag_mvar", "cap_lead_limit", "cap_lag_limit",
@@ -110,6 +110,15 @@ def to_mega(obj, name):
     if unit.lower() in ("w", "var", "va"):
         return 1e-6
     return 1.0
+
+
+def to_kilo(obj, name):
+    """Factor from the attribute's current unit to kA (A or kA). 1.0 if unknown."""
+    try:
+        unit = (obj.GetAttributeUnit(name) or "").strip()
+    except Exception:
+        return 1.0
+    return 1e-3 if unit == "A" else 1.0
 
 
 def attr(obj, name, default=None):
@@ -285,10 +294,14 @@ class Plant:
         uu = [x for x in uu if x[0] is not None]
         r["n_units"] = len(units)
         if load:
+            # c:loading of a static generator is its apparent power loading
+            # (S / Sr), kept for reference; NOT the current (see below)
             r["unit_loading_max_pct"], r["unit_loading_max_name"] = max(load)
-            r["unit_imax_pu"] = r["unit_loading_max_pct"] / 100.0
-        # apparent power per unit against its rating in the model (sgn x ngnum)
-        ss = []
+        # apparent power per unit against its rating in the model (sgn x ngnum),
+        # and the current against the rated current Ir = Sr / (sqrt(3) x Un):
+        # m:I:bus1 / Ir, else S / U (I = S / U in pu); at a terminal voltage
+        # below 1.0 pu the current is above the apparent power loading
+        ss, ii = [], []
         for g in units:
             try:
                 sn = (float(getattr(g, "sgn")) * to_mega(g, "sgn")
@@ -301,6 +314,20 @@ class Plant:
                 pp = pg * to_mega(g, "m:Psum:bus1") / sn
                 qq = qg * to_mega(g, "m:Qsum:bus1") / sn
                 ss.append((math.hypot(pp, qq), g.loc_name, pp, qq))
+                i_ka, un = attr(g, "m:I:bus1"), _terminal_kv(g)
+                ug = attr(g, "m:u1:bus1", attr(g, "m:u:bus1"))
+                if i_ka is not None and un:
+                    ii.append((float(i_ka) * to_kilo(g, "m:I:bus1")
+                               / (sn / (math.sqrt(3) * un)), g.loc_name, "m:I:bus1 / Ir"))
+                elif ug:
+                    ii.append((math.hypot(pp, qq) / float(ug), g.loc_name, "S / U"))
+        if ii:
+            r["unit_imax_pu"], r["unit_imax_name"], r["unit_imax_basis"] = max(ii)
+        elif load:
+            # no rating in the model: apparent power loading as before (flagged)
+            r["unit_imax_pu"] = r["unit_loading_max_pct"] / 100.0
+            r["unit_imax_name"] = r["unit_loading_max_name"]
+            r["unit_imax_basis"] = "c:loading (S / Sr, not the current)"
         if ss:
             # the most loaded unit; its P and Q [pu of its rating] for the
             # inverter PQ diagram (eon_4)
@@ -351,7 +378,8 @@ class Plant:
         if r.get("unit_u_min_pu") is not None and r["unit_u_min_pu"] < lo - eps:
             return f"inverter Umin {r['unit_u_min_pu']:.3f} pu < {lo:g} ({r.get('unit_u_min_name')})"
         if r.get("unit_imax_pu") is not None and r["unit_imax_pu"] > self.imax + 1e-6:
-            return f"inverter Imax {r['unit_imax_pu']:.3f} pu > {self.imax:g} ({r.get('unit_loading_max_name')})"
+            return (f"inverter Imax {r['unit_imax_pu']:.3f} pu > {self.imax:g} "
+                    f"({r.get('unit_imax_name') or r.get('unit_loading_max_name')})")
         smax = float(self.rp.get("inverter_smax_pu", 1.0))
         if r.get("unit_smax_pu") is not None and r["unit_smax_pu"] > smax + 1e-6:
             return f"inverter Smax {r['unit_smax_pu']:.3f} pu > {smax:g} ({r.get('unit_smax_name')})"
@@ -532,8 +560,8 @@ class Plant:
                 f"{self.rp.get('inverter_u_busbars')!r}, NOT at the inverter terminals")
         if r1.get("unit_u_max_pu") is None or r1.get("unit_imax_pu") is None:
             raise RuntimeError(
-                "The generating unit results (terminal voltage m:u1:bus1 / m:u:bus1, loading "
-                "c:loading) could not be read: the inverter limits cannot be checked. "
+                "The generating unit results (terminal voltage m:u1:bus1 / m:u:bus1, current "
+                "m:I:bus1 or loading c:loading) could not be read: the inverter limits cannot be checked. "
                 "Check elements.inverters in eon_config.yaml.")
         say(f"    Check: inverter terminal voltage {r1['unit_u_min_pu']:.3f}-"
             f"{r1['unit_u_max_pu']:.3f} pu, Imax {r1['unit_imax_pu']:.2f} pu at "

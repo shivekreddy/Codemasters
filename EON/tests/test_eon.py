@@ -336,24 +336,28 @@ def test_p_not_at_setpoint_flagged():
 # ==============================================================================
 
 def test_pmax_search_finds_highest_passing_pmax(monkeypatch):
-    """Converter rating S = 200 MVA. Binding: case 7 (U 1.1 pu, P 100 %, Q 0, no
-    P reduction allowed) needs P = Pmax <= S; the full-Q cases may reduce P
-    (footnotes) and fit. So Pmax = 200 MW within the search step."""
+    """Inverter rating 200 MVA. Case 7 (U 1.1 pu, P 100 %, Q 0) allows Pmax up to
+    200 MW, but case 13B (U 0.85 pu, P down to 0.80 Pmax, max lagging Q) needs a
+    current I = S / U: Pmax x sqrt(0.8^2 + q^2) / 0.85 <= 200, which binds
+    first. So Pmax = that value within the search step, limited by Imax in 13B."""
     monkeypatch.setattr(sys.modules[__name__], "SMAX", 200.0)
     ns, app = load_eon1(), FakePF()
-    app.inv.sgn, app.inv.ngnum = 250.0, 1
+    app.inv.sgn, app.inv.ngnum = 200.0, 1
     pl = plant(ns, app)
     pl.cfg = cfg()
-    pl.cfg["pmax_search"] = {"min_mw": None, "max_mw": None, "tol_mw": 0.1}
+    pl.cfg["pmax_search"] = {"min_mw": None, "max_mw": 250.0, "tol_mw": 0.1,
+                             "scan_above_mw": 0}
     pl.pmax = None
     rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    q13 = next(c["q_target"] for c in rfg if c["id"] == "C13B")
+    expect = 200.0 * 0.85 / math.hypot(0.8, q13)
     lines = []
     pmax, limiting, log, note = pl.search_pmax(rfg, lines.append)
-    assert 199.8 <= pmax <= 200.0 + 1e-9
-    assert limiting.startswith("C07") and note is None
-    assert log[0][0] == 250.0 and not log[0][1]          # upper bound = unit rating
+    assert expect - 0.2 <= pmax <= expect + 1e-6
+    assert limiting.startswith("C13B") and "Imax" in limiting and note is None
+    assert log[0][0] == 250.0 and not log[0][1]          # upper bound = pmax_search.max_mw
     assert log[1][0] == 12.5 and log[1][1]               # lower bound = 5 % of the upper
-    assert all(ok == (p <= 200.0 + 1e-9) for p, ok, _ in log)
+    assert all(ok == (p <= expect + 1e-6) for p, ok, _ in log)
 
 
 def test_pmax_search_fails_below_bracket(monkeypatch):
@@ -515,8 +519,9 @@ def test_voltage_checked_at_busbars():
 
 
 def test_inverter_s_from_model_rating_is_binding():
-    """Rating in the model (sgn x ngnum) 0.9 Pmax, below the converter limit:
-    the current stays within 1.0 pu but S exceeds the model rating, so S binds."""
+    """Rating in the model (sgn x ngnum) 0.9 Pmax: at U 1.0 pu, S and I are both
+    1/0.9 pu of the rating (I = S / U), so both limits fail; c:loading (here the
+    converter limit) is not used as the current."""
     ns, app = load_eon1(), FakePF()
     app.inv.sgn, app.inv.ngnum = 0.9 * PMAX / 2, 2
     pl = plant(ns, app)
@@ -524,8 +529,9 @@ def test_inverter_s_from_model_rating_is_binding():
             "footnote": None, "p_reduction_allowed": False, "p_min": None, "group": "rfg"}
     r = pl.run_point(case, 1.0)
     assert r["unit_smax_pu"] == pytest.approx(1 / 0.9)
-    assert r["unit_imax_pu"] <= 1.0
-    assert "Smax" in (pl.inverter_violation(r) or "")
+    assert r["unit_imax_pu"] == pytest.approx(1 / 0.9) and r["unit_imax_basis"] == "S / U"
+    assert r["unit_loading_max_pct"] < 100.0
+    assert "Imax" in (pl.inverter_violation(r) or "")
     man = {"plant": {"pmax_mw": PMAX}, "reactive_power": cfg()["reactive_power"]}
     row = ns["row_for"](case, dict(r, p_reduced=False))
     for k in ("u_poc", "u_target", "p_target", "p_poc_mw", "q_poc_mvar", "unit_u_min_pu",
@@ -533,7 +539,7 @@ def test_inverter_s_from_model_rating_is_binding():
         row[k] = None if row.get(k) in (None, "") else float(row[k])
     row.update(converged=True, p_reduced=False)
     e = e2.evaluate(row, man)
-    assert e["result"] == "FAIL" and not e["checks"]["Smax"] and e["binding"] == "Smax"
+    assert e["result"] == "FAIL" and not e["checks"]["Smax"] and not e["checks"]["Imax"]
 
 
 def test_q_one_sided_at_solver_accuracy():
@@ -827,3 +833,29 @@ def test_inverter_capability_lines():
     plt.close(fig)
     uq, pq = e4.overview_captions(man, True, True)
     assert "Red line: capability of all inverters together (apparent power limit" in pq
+
+
+def test_inverter_current_from_m_i_and_below_unity_voltage():
+    """Reviewer case 13A: S 0.986 pu at 0.983 pu terminal voltage gives
+    I = 1.003 pu (3861 A of 3849 A), over the limit although S is not."""
+    ns, app = load_eon1(), FakePF()
+    term = types.SimpleNamespace(cterm=types.SimpleNamespace(uknom=0.69))
+    app.inv.sgn, app.inv.ngnum, app.inv.bus1 = 4.6, 1, term
+    app.inv.units = {"m:I:bus1": "A"}
+    pl = plant(ns, app)
+    case = {"id": "C13A", "name": "C13A", "u": 0.85, "p": 1.0, "q_mode": "none", "q_target": 0.0,
+            "footnote": "3", "p_reduction_allowed": True, "p_min": 0.8, "group": "rfg"}
+    ir = 4.6 / (math.sqrt(3) * 0.69) * 1000                     # 3849 A
+    solve = app.ldf.Execute
+
+    def execute():
+        err = solve()
+        app.inv.res.update({"m:Psum:bus1": 0.986 * 4.6, "m:Qsum:bus1": 0.0,
+                            "m:u1:bus1": 0.983, "m:I:bus1": 3861.0})
+        return err
+    app.ldf.Execute = execute
+    r = pl.run_point(case, 1.0)
+    assert r["unit_smax_pu"] == pytest.approx(0.986)
+    assert r["unit_imax_pu"] == pytest.approx(3861.0 / ir) and r["unit_imax_pu"] > 1.0
+    assert r["unit_imax_basis"] == "m:I:bus1 / Ir"
+    assert "Imax" in pl.inverter_violation(r)

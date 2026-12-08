@@ -197,7 +197,7 @@ Pass criteria for each case:
 | U | On target. |
 | P | As required (±0.1 % Pmax), or reduced within the footnote's allowance. |
 | Q | One-sided at solver accuracy (`q_tol_mvar`, 0.01 Mvar): max lagging Q ≥ Qreq - 0.01, max leading Q ≤ -Qreq + 0.01, zero \|Q\| ≤ 0.01. Case 5: \|Q\| ≤ 10 % Pmax. Case 11: Q ≥ 20 % Pmax - 0.01. |
-| Inverters | Umin / Umax within `inverter_u_range_pu`, Imax ≤ `inverter_imax_pu`, S ≤ `inverter_smax_pu` of the model rating (Table 4-1 "at inverter"). |
+| Inverters | Umin / Umax within `inverter_u_range_pu`, Imax ≤ `inverter_imax_pu`, S ≤ `inverter_smax_pu` of the model rating (Table 4-1 "at inverter"). The current is `m:I:bus1` / Ir with Ir = Sr / (√3 × Un) (Sr = `sgn` × `ngnum`, Un = terminal nominal voltage), else S / U. It is not `c:loading`, which for a static generator is the apparent power loading: below 1.0 pu terminal voltage the current is higher than S. |
 
 Each case also shows the **binding limit**: the inverter limit (U high, U low, I or S) with the
 smallest margin, and that margin in pu. The info sheet states the tolerances, the voltage

@@ -160,7 +160,7 @@ def evaluate(r: dict, man: dict) -> dict:
                           "Umax": f"inverter Umax {r.get('unit_u_max_pu') or 0:.3f} pu above {band[1]} pu "
                                   f"({r.get('unit_u_max_name')})",
                           "Imax": f"inverter Imax {r.get('unit_imax_pu') or 0:.3f} pu above {imax} pu "
-                                  f"({r.get('unit_loading_max_name')})",
+                                  f"({r.get('unit_imax_name') or r.get('unit_loading_max_name')})",
                           "Smax": f"inverter S {r.get('unit_smax_pu') or 0:.3f} pu above {smax} pu "
                                   f"({r.get('unit_smax_name')})"}[k])
     return {"result": "PASS" if all(checks.values()) else "FAIL", "checks": checks,
@@ -357,6 +357,9 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
             ("Case 5 basis", "|Q| <= 10 % of Pmax (the Pmax of this run)"),
             ("Case 11 basis", "Q >= 20 % of Pmax - tol"),
             ("P tolerance", f"{rp.get('p_tol_frac_pmax', 0.001) * 100:g} % Pmax (project value)"),
+            ("Inverter current", "m:I:bus1 / Ir with Ir = Sr / (sqrt(3) x Un) of each unit "
+                                 "(Sr = sgn x ngnum, Un = terminal nominal voltage), else S / U; "
+                                 "not c:loading, which is the apparent power loading"),
             ("Inverter limits", f"terminal voltage {rp.get('inverter_u_range_pu', [0.85, 1.10])} pu, "
                                 f"current <= {rp.get('inverter_imax_pu', 1.0)} pu, apparent power "
                                 f"<= {rp.get('inverter_smax_pu', 1.0)} pu of the rating in the "
