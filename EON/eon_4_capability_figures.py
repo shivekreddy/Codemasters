@@ -43,6 +43,7 @@ _say = print
 
 INK, MUTED, GRID = "#1f2328", "#6e7781", "#dcdfe3"
 REQ_FILL, REQ_LINE, CAP, LIM = "#e6e9ed", "#4d5560", "#2f6fdb", "#c2410c"
+INV = "#c62828"                     # inverter capability (sum of the inverters)
 CM = 1 / 2.54
 LIMIT_TEXT = {"Umax": "inverter Umax", "Umin": "inverter Umin", "Imax": "inverter current",
               "Smax": "inverter apparent power"}
@@ -107,6 +108,54 @@ def _pq_area(ax, pq):
     ax.plot(-_interp(pq["absorb"], pp), pp, color=REQ_LINE, lw=1.2)
     ax.plot([-_interp(pq["absorb"], 1.0), _interp(pq["supply"], 1.0)], [1.0, 1.0],
             color=REQ_LINE, lw=1.2)
+
+
+def inverter_scale(man):
+    """Installed inverter capacity / Pmax: the factor from pu of the inverter
+    rating to pu of Pmax (manifest model.installed_mva, else plant.installed_mw),
+    or None when unknown."""
+    s = ((man.get("model") or {}).get("installed_mva")
+         or (man.get("plant") or {}).get("installed_mw"))
+    pmax = float(man["plant"]["pmax_mw"])
+    return float(s) / pmax if s and pmax > 0 else None
+
+
+def inverter_q(rp, p_inv, side):
+    """|Q| [pu of the inverter rating] the inverter can give at P = p_inv on one
+    side (+1 supply, -1 absorb): the datasheet curve (inverter_pq_curve,
+    [[Q, P], ...]) interpolated in P, else the circle S = inverter_smax_pu."""
+    import numpy as np
+    p_inv = np.asarray(p_inv, dtype=float)
+    curve = rp.get("inverter_pq_curve")
+    if curve:
+        pts = sorted((float(p), abs(float(q))) for q, p in curve
+                     if (float(q) > 0 if side > 0 else float(q) < 0) or abs(float(q)) < 1e-12)
+        if pts:
+            return np.interp(p_inv, [p for p, _ in pts], [q for _, q in pts], right=0.0)
+    smax = float(rp.get("inverter_smax_pu", 1.0))
+    return np.sqrt(np.clip(smax ** 2 - p_inv ** 2, 0.0, None))
+
+
+def _inverter_lines(ax, man, kind):
+    """Red line on either side: the sum of the inverter capabilities scaled to
+    the POC axes (pu of Pmax). U-Q: vertical, the Q at P = Pmax. P-Q: the curve.
+    Returns the x values drawn (empty when the installed capacity is unknown)."""
+    import numpy as np
+    k = inverter_scale(man)
+    if not k:
+        return []
+    rp = man.get("reactive_power", {})
+    xs = []
+    for side in (1, -1):
+        if kind == "uq":
+            q = float(inverter_q(rp, 1.0 / k, side)) * k
+            x, y = [side * q, side * q], [0.85, 1.10]
+        else:
+            pp = np.linspace(0.0, 1.06, 200)               # P/Pmax on the axis
+            x, y = side * inverter_q(rp, pp / k, side) * k, pp
+        ax.plot(x, y, color=INV, lw=1.4, zorder=2)
+        xs += [float(v) for v in np.atleast_1d(x)]
+    return xs
 
 
 def case_no(cid):
@@ -192,6 +241,7 @@ def overview(rows, man, out_dir, kind):
         ax.set_ylabel("P/Pmax at the POC")
 
     has_cap, xs = False, []
+    xs_inv = _inverter_lines(ax, man, kind)
     sw = sorted([r for r in ok if r["group"] == sweep], key=lambda r: r[key])
     for d in ("lag", "lead"):
         pts = [r for r in sw if r["q_mode"].endswith(d)]
@@ -213,7 +263,7 @@ def overview(rows, man, out_dir, kind):
         if r["id"] == lim_id and kind == "uq":
             ax.plot(x, y, "o", ms=11, mfc="none", mec=LIM, mew=1.4, zorder=5)
 
-    _xlim(ax, xs + [r["q_poc_mvar"] / pmax for r in sel])
+    _xlim(ax, xs + xs_inv + [r["q_poc_mvar"] / pmax for r in sel])
     ax.set_xlabel("Q/Pmax at the POC  (+ supply / lagging)")
     h = [Patch(color=REQ_FILL, label="Requirement (Art. 3.19)"),
          Line2D([], [], marker="o", ms=4.5, color=INK, ls="none", label="Simulated case")]
@@ -223,14 +273,17 @@ def overview(rows, man, out_dir, kind):
     if any_fail:
         h.append(Line2D([], [], marker="x", ms=6, mew=1.8, color=INK, ls="none",
                         label="Case not fulfilled"))
+    if xs_inv:
+        h.append(Line2D([], [], color=INV, lw=1.4, label="Inverter capability"))
     if has_cap:
         h.append(Line2D([], [], color=CAP, lw=1.8, label="Plant capability"))
     if kind == "uq" and lim_id and any(r["id"] == lim_id for r in sel):
         h.append(Line2D([], [], marker="o", ms=9, mfc="none", mec=LIM, mew=1.4, ls="none",
                         label="Case that limits Pmax"))
-    fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=8,
-               handlelength=1.6, columnspacing=1.4)
-    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    rows2 = len(h) > 4                           # five or more entries: two rows
+    fig.legend(handles=h, loc="lower center", ncol=3 if rows2 else len(h), frameon=False,
+               fontsize=8, handlelength=1.6, columnspacing=1.4)
+    fig.tight_layout(rect=(0, 0.11 if rows2 else 0.06, 1, 1))
     path = os.path.join(out_dir, f"fig_{kind}_overview.png")
     fig.savefig(path, dpi=300)
     plt.close(fig)
@@ -469,6 +522,15 @@ def overview_captions(man, has_cap_uq, has_cap_pq):
           + (" and plant capability." if has_cap_pq else ".")
           + " Dashed line: at high P and Q, P may be reduced along this line to 0.93 Pmax "
             "at Q = 0.33 Pmax (Art. 3.19 sub 7), so a case on it fulfils the requirement.")
+    k = inverter_scale(man)
+    if k:
+        src = ("datasheet curve" if (man.get("reactive_power") or {}).get("inverter_pq_curve")
+               else "apparent power limit")
+        inv = (f" Red line: capability of all inverters together ({src}, {k * pmax:.1f} MVA "
+               "installed) at their terminals; the gap to the plant capability is the reactive "
+               "power consumption and losses of the cables and transformers.")
+        uq += inv
+        pq += inv
     return uq, pq
 
 

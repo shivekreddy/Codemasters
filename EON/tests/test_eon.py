@@ -807,3 +807,23 @@ def test_pmax_search_scan_finds_higher_pass_when_not_monotonic(monkeypatch):
                                                               else "C07: Umax"))
     pmax, *_ = pl.search_pmax([], lambda s: None)
     assert 409.04 <= pmax <= 409.05 + 1e-9 and pl.non_monotonic == []
+
+
+def test_inverter_capability_lines():
+    import eon_4_capability_figures as e4
+    curve = [[-0.6, 0], [-0.6, 0.8], [0, 1.0], [0.6, 0.8], [0.6, 0]]
+    assert float(e4.inverter_q({"inverter_pq_curve": curve}, 0.4, 1)) == pytest.approx(0.6)
+    assert float(e4.inverter_q({"inverter_pq_curve": curve}, 0.9, -1)) == pytest.approx(0.3)
+    assert float(e4.inverter_q({"inverter_smax_pu": 1.0}, 0.6, 1)) == pytest.approx(0.8)
+    man = {"plant": {"pmax_mw": 66.7}, "model": {"installed_mva": 71.5}, "reactive_power": {}}
+    assert e4.inverter_scale(man) == pytest.approx(71.5 / 66.7)
+    assert e4.inverter_scale({"plant": {"pmax_mw": 66.7}}) is None
+    plt = e4._mpl()
+    fig, ax = plt.subplots()
+    xs = e4._inverter_lines(ax, man, "uq")             # S circle at P = Pmax
+    q = math.sqrt(1 - (66.7 / 71.5) ** 2) * 71.5 / 66.7
+    assert max(xs) == pytest.approx(q) and min(xs) == pytest.approx(-q)
+    assert e4._inverter_lines(ax, {"plant": {"pmax_mw": 66.7}}, "pq") == []
+    plt.close(fig)
+    uq, pq = e4.overview_captions(man, True, True)
+    assert "Red line: capability of all inverters together (apparent power limit" in pq

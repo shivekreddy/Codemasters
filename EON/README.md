@@ -226,6 +226,11 @@ wide and the case plots 8 cm, with 8-9 pt text.
   the required Q and a footnote allows it, P is reduced as in the cases, so the line shows the
   allowed operation.
 - **Capability bars:** run eon_1 with `case_capability: true`.
+- **Inverter capability (red line)** in both overviews: all inverters together at their
+  terminals, scaled to the POC axes with installed MVA / Pmax (installed MVA from the plant data
+  of eon_1, else `plant.installed_mw`). From `inverter_pq_curve` (datasheet), else the S circle.
+  U-Q: vertical, at the Q the inverters give at P = Pmax; P-Q: the curve. The gap to the blue
+  plant capability is the reactive power consumption and losses of the cables and transformers.
 - Without these options, the figures show the requirement and the results only.
 
 ## eon_3 (element loading)
