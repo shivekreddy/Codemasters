@@ -369,13 +369,15 @@ def inverter_limits_figure(rows, man, out_dir):
     x = list(range(len(cases)))
     labels = [case_no(r["id"]) for r in cases]
 
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(16 * CM, 7 * CM))
+    # one above the other, full text width each: room for every case label (13A, 13B)
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(16 * CM, 11 * CM), sharex=True)
     for ax in (a1, a2):
         _style(ax)
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, fontsize=6.5 if len(cases) > 12 else 7)
         ax.set_xlim(-0.6, len(cases) - 0.4)
-        ax.set_xlabel("Case", fontsize=8)
+    a2.set_xticklabels(labels, fontsize=7.5)
+    a1.tick_params(labelbottom=False)
+    a2.set_xlabel("Case", fontsize=8)
     a1.axhspan(lo, hi, color=REQ_FILL, lw=0)
     for y in (lo, hi):
         a1.axhline(y, color=REQ_LINE, lw=1.0)
@@ -385,7 +387,7 @@ def inverter_limits_figure(rows, man, out_dir):
         a1.plot([i, i], [umin, r["unit_u_max_pu"]], "o", ms=3.2, color=INK)
     a1.set_ylim(min(lo, min(r.get("unit_u_min_pu") or lo for r in cases)) - 0.03,
                 max(hi, max(r["unit_u_max_pu"] for r in cases)) + 0.03)
-    a1.set_ylabel("Inverter terminal voltage [pu]", fontsize=8)
+    a1.set_ylabel("Terminal voltage [pu]", fontsize=8)
 
     a2.axhline(ilim, color=REQ_LINE, lw=1.0)
     if abs(slim - ilim) > 1e-9:
@@ -398,7 +400,7 @@ def inverter_limits_figure(rows, man, out_dir):
     top = max([ilim, slim] + [cases[i]["unit_imax_pu"] for i in xi]
               + [cases[i]["unit_smax_pu"] for i in xs])
     a2.set_ylim(0, top * 1.1)
-    a2.set_ylabel("Highest inverter loading [pu]", fontsize=8)
+    a2.set_ylabel("Current, apparent power [pu]", fontsize=8)
 
     h = [Patch(color=REQ_FILL, label=f"Allowed voltage {lo:.2f}-{hi:.2f} pu"),
          Line2D([], [], marker="o", ms=3.2, color=INK, lw=1.4, label="Min. to max. voltage"),
@@ -408,7 +410,7 @@ def inverter_limits_figure(rows, man, out_dir):
          Line2D([], [], color=REQ_LINE, lw=1.0, label="Limit")]
     fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=7.5,
                handlelength=1.6, columnspacing=1.2)
-    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
     path = os.path.join(out_dir, "fig_inverter_limits.png")
     fig.savefig(path, dpi=300)
     plt.close(fig)
@@ -554,8 +556,10 @@ def run(folder: str, out_dir: str) -> int:
     if f_lim:
         lines.insert(2, f"{os.path.basename(f_lim)}: Inverter terminal voltage, lowest to "
                         f"highest over all inverters, against the allowed range "
-                        f"{band[0]:g}-{band[1]:g} pu (left), and the highest inverter current "
-                        f"and apparent power against the limit (right), per case.")
+                        f"{band[0]:.2f}-{band[1]:.2f} pu (top), and the highest inverter current "
+                        f"and apparent power in pu of the inverter rating against the limit "
+                        f"(bottom), per case. Below 1.0 pu terminal voltage the current is "
+                        f"higher than the apparent power (I = S / U).")
     f_ipq, sheet = inverter_pq_figure(rows, man, out_dir)
     if f_ipq:
         lines.insert(2, f"{os.path.basename(f_ipq)}: Operating point of the most loaded "
