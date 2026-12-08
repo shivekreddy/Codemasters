@@ -179,6 +179,11 @@ def overview(rows, man, out_dir, kind):
         ax.set_ylabel("Voltage at the POC [pu]")
     else:
         _pq_area(ax, pq)
+        red = pq.get("reduced_p_line")         # Art. 3.19 sub 7: [[P, |Q|/Pmax], ...]
+        if red:
+            for side in (1, -1):
+                ax.plot([side * q for _, q in red], [p for p, _ in red], color=REQ_LINE,
+                        lw=1.0, ls=(0, (4, 2.5)), zorder=3)
         sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N"
                and abs(r["u_target"] - 1.0) < 1e-9]                     # cases 1-5
         y_of = lambda r: r["p_poc_mw"] / pmax                             # noqa: E731
@@ -212,6 +217,9 @@ def overview(rows, man, out_dir, kind):
     ax.set_xlabel("Q/Pmax at the POC  (+ supply / lagging)")
     h = [Patch(color=REQ_FILL, label="Requirement (Art. 3.19)"),
          Line2D([], [], marker="o", ms=4.5, color=INK, ls="none", label="Simulated case")]
+    if kind == "pq" and pq.get("reduced_p_line"):
+        h.insert(1, Line2D([], [], color=REQ_LINE, lw=1.0, ls=(0, (4, 2.5)),
+                           label="Allowed P reduction (sub 7)"))
     if any_fail:
         h.append(Line2D([], [], marker="x", ms=6, mew=1.8, color=INK, ls="none",
                         label="Case not fulfilled"))
@@ -459,7 +467,8 @@ def overview_captions(man, has_cap_uq, has_cap_pq):
           "Cases with a footnote are shown at the reduced P they reached.")
     pq = ("P-Q/Pmax at U = 1.00 pu: requirement, simulated cases 1-5"
           + (" and plant capability." if has_cap_pq else ".")
-          + " At full reactive power P may be reduced to 0.93 Pmax (Art. 3.19 sub 7).")
+          + " Dashed line: at high P and Q, P may be reduced along this line to 0.93 Pmax "
+            "at Q = 0.33 Pmax (Art. 3.19 sub 7), so a case on it fulfils the requirement.")
     return uq, pq
 
 
