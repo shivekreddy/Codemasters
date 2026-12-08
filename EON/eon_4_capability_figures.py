@@ -244,7 +244,9 @@ def overview(rows, man, out_dir, kind, show=None):
 
     show = show or SHOW_DEFAULT
     has_cap, xs = False, []
-    xs_inv = _inverter_lines(ax, man, kind) if show["inverter_capability"] else []
+    # red inverter line in the P-Q overview only (not in the U-Q overview)
+    xs_inv = (_inverter_lines(ax, man, kind)
+              if show["inverter_capability"] and kind == "pq" else [])
     sw = sorted([r for r in ok if r["group"] == sweep and show["plant_capability"]],
                 key=lambda r: r[key])
     for d in ("lag", "lead"):
@@ -537,7 +539,6 @@ def overview_captions(man, has_cap_uq, has_cap_pq, has_inv=True):
         inv = (f" Red line: capability of all inverters together ({src}, {k * pmax:.1f} MVA "
                "installed) at their terminals; the gap to the plant capability is the reactive "
                "power consumption and losses of the cables and transformers.")
-        uq += inv
         pq += inv
     return uq, pq
 

@@ -96,7 +96,7 @@ element_check:
 # ------------------------------------------------------------------------------
 figures:
   plant_capability:    true    # blue line in the U-Q / P-Q overviews (needs sweeps in eon_1)
-  inverter_capability: true    # red line in the U-Q / P-Q overviews (all inverters together)
+  inverter_capability: true    # red line in the P-Q overview (all inverters together)
   case_capability:     true    # blue bar in each case plot (needs case_capability in eon_1)
 
 # ------------------------------------------------------------------------------

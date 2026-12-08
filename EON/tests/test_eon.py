@@ -879,3 +879,22 @@ def test_figure_options_switch_capability_lines(tmp_path):
     _, has_cap = e4.overview(rows, man, out, "uq", e4.figure_options({}))
     assert has_cap                                       # sweeps in the fake run
     plt.close("all")
+
+
+def test_inverter_line_in_pq_overview_only(tmp_path):
+    import eon_4_capability_figures as e4
+    rows, man = e2.load_run(report_run(tmp_path))
+    plt = e4._mpl()
+    red = lambda: [ln for ln in plt.gcf().axes[0].get_lines() if ln.get_color() == e4.INV]  # noqa: E731
+    orig = plt.close
+    plt.close = lambda *a: None                      # keep the figure to inspect it
+    try:
+        e4.overview(rows, man, str(tmp_path), "uq", e4.figure_options({}))
+        assert red() == []
+        e4.overview(rows, man, str(tmp_path), "pq", e4.figure_options({}))
+        assert len(red()) == 2
+    finally:
+        plt.close = orig
+        plt.close("all")
+    uq, pq = e4.overview_captions(man, True, True)
+    assert "Red line" not in uq and "Red line" in pq
