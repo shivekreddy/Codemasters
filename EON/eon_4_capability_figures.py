@@ -93,8 +93,9 @@ def _uq_area(ax, uq):
     ax.fill_betweenx(uu, -_interp(uq["absorb"], uu), _interp(uq["supply"], uu), color=REQ_FILL, lw=0)
     ax.plot(_interp(uq["supply"], uu), uu, color=REQ_LINE, lw=1.2)
     ax.plot(-_interp(uq["absorb"], uu), uu, color=REQ_LINE, lw=1.2)
-    ax.plot([-_interp(uq["absorb"], 0.90), _interp(uq["supply"], 0.90)], [0.90, 0.90],
-            color=REQ_LINE, lw=1.2)
+    for u in (0.90, 1.10):                       # bottom and top of the voltage band
+        ax.plot([-_interp(uq["absorb"], u), _interp(uq["supply"], u)], [u, u],
+                color=REQ_LINE, lw=1.2)
 
 
 def _pq_area(ax, pq):
