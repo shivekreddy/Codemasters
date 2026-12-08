@@ -859,3 +859,23 @@ def test_inverter_current_from_m_i_and_below_unity_voltage():
     assert r["unit_imax_pu"] == pytest.approx(3861.0 / ir) and r["unit_imax_pu"] > 1.0
     assert r["unit_imax_basis"] == "m:I:bus1 / Ir"
     assert "Imax" in pl.inverter_violation(r)
+
+
+def test_figure_options_switch_capability_lines(tmp_path):
+    import eon_4_capability_figures as e4
+    assert e4.figure_options({}) == {"plant_capability": True, "inverter_capability": True,
+                                     "case_capability": True}
+    off = e4.figure_options({"figures": {"plant_capability": False, "inverter_capability": False,
+                                         "case_capability": False}})
+    folder = report_run(tmp_path)
+    out = os.path.join(folder, "figs")
+    assert e4.run(folder, out, off) == 0
+    cap = open(os.path.join(out, "captions.txt"), encoding="utf-8").read()
+    assert "plant capability" not in cap and "Red line" not in cap
+    rows, man = e2.load_run(folder)
+    plt = e4._mpl()
+    _, has_cap = e4.overview(rows, man, out, "uq", off)
+    assert not has_cap
+    _, has_cap = e4.overview(rows, man, out, "uq", e4.figure_options({}))
+    assert has_cap                                       # sweeps in the fake run
+    plt.close("all")

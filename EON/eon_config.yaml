@@ -91,6 +91,15 @@ element_check:
                                # (also used by eon_6)
 
 # ------------------------------------------------------------------------------
+# REPORT FIGURES (eon_4_capability_figures.py): capability lines on or off.
+# Read when eon_4 runs: switch and run eon_4 again, no new eon_1 run needed.
+# ------------------------------------------------------------------------------
+figures:
+  plant_capability:    true    # blue line in the U-Q / P-Q overviews (needs sweeps in eon_1)
+  inverter_capability: true    # red line in the U-Q / P-Q overviews (all inverters together)
+  case_capability:     true    # blue bar in each case plot (needs case_capability in eon_1)
+
+# ------------------------------------------------------------------------------
 # REPORT: single line diagrams per case (eon_6_sld_export.py)
 # ------------------------------------------------------------------------------
 report:

@@ -232,6 +232,7 @@ wide and the case plots 8 cm, with 8-9 pt text.
   U-Q: vertical, at the Q the inverters give at P = Pmax; P-Q: the curve. The gap to the blue
   plant capability is the reactive power consumption and losses of the cables and transformers.
 - Without these options, the figures show the requirement and the results only.
+- **Switching the lines on or off:** `figures` in `eon_config.yaml` (`plant_capability`, `inverter_capability`, `case_capability`, all `true` by default). eon_4 reads them when it runs, so switch one and run eon_4 again; no new eon_1 run is needed. The captions follow.
 
 ## eon_3 (element loading)
 

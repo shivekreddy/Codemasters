@@ -44,6 +44,8 @@ _say = print
 INK, MUTED, GRID = "#1f2328", "#6e7781", "#dcdfe3"
 REQ_FILL, REQ_LINE, CAP, LIM = "#e6e9ed", "#4d5560", "#2f6fdb", "#c2410c"
 INV = "#c62828"                     # inverter capability (sum of the inverters)
+# capability lines drawn (eon_config.yaml, figures; these are the defaults)
+SHOW_DEFAULT = {"plant_capability": True, "inverter_capability": True, "case_capability": True}
 CM = 1 / 2.54
 LIMIT_TEXT = {"Umax": "inverter Umax", "Umin": "inverter Umin", "Imax": "inverter current",
               "Smax": "inverter apparent power"}
@@ -206,7 +208,7 @@ def _label(ax, x, y, text):
 # FIGURES
 # ==============================================================================
 
-def overview(rows, man, out_dir, kind):
+def overview(rows, man, out_dir, kind, show=None):
     """kind 'uq': U-Q/Pmax at maximum capacity; 'pq': P-Q/Pmax at U = 1.0 pu."""
     plt = _mpl()
     from matplotlib.lines import Line2D
@@ -240,9 +242,11 @@ def overview(rows, man, out_dir, kind):
         ax.set_ylim(-0.03, 1.06)
         ax.set_ylabel("P/Pmax at the POC")
 
+    show = show or SHOW_DEFAULT
     has_cap, xs = False, []
-    xs_inv = _inverter_lines(ax, man, kind)
-    sw = sorted([r for r in ok if r["group"] == sweep], key=lambda r: r[key])
+    xs_inv = _inverter_lines(ax, man, kind) if show["inverter_capability"] else []
+    sw = sorted([r for r in ok if r["group"] == sweep and show["plant_capability"]],
+                key=lambda r: r[key])
     for d in ("lag", "lead"):
         pts = [r for r in sw if r["q_mode"].endswith(d)]
         if pts:
@@ -290,7 +294,7 @@ def overview(rows, man, out_dir, kind):
     return path, has_cap
 
 
-def case_figure(r, man, out_dir):
+def case_figure(r, man, out_dir, show=None):
     """One case (appendix): requirement, required Q, result and the capability at
     that point (U-Q/Pmax plane, or P-Q/Pmax for the low P cases)."""
     plt = _mpl()
@@ -318,6 +322,8 @@ def case_figure(r, man, out_dir):
 
     h = []
     lead, lag = r.get("cap_lead_mvar"), r.get("cap_lag_mvar")
+    if not (show or SHOW_DEFAULT)["case_capability"]:
+        lead = lag = None
     if lead is not None and lag is not None:
         ax.plot([lead / pmax, lag / pmax], [y_res, y_res], color=CAP, lw=4, solid_capstyle="butt",
                 alpha=0.9)
@@ -515,7 +521,7 @@ def case_caption(r, man):
     return head + txt
 
 
-def overview_captions(man, has_cap_uq, has_cap_pq):
+def overview_captions(man, has_cap_uq, has_cap_pq, has_inv=True):
     pmax = float(man["plant"]["pmax_mw"])
     cap = " and plant capability with every inverter limit held" if has_cap_uq else ""
     uq = (f"U-Q/Pmax at maximum capacity (Pmax = {pmax:.2f} MW): requirement, simulated cases{cap}. "
@@ -525,7 +531,7 @@ def overview_captions(man, has_cap_uq, has_cap_pq):
           + " Dashed line: at high P and Q, P may be reduced along this line to 0.93 Pmax "
             "at Q = 0.33 Pmax (Art. 3.19 sub 7), so a case on it fulfils the requirement.")
     k = inverter_scale(man)
-    if k:
+    if k and has_inv:
         src = ("datasheet curve" if (man.get("reactive_power") or {}).get("inverter_pq_curve")
                else "apparent power limit")
         inv = (f" Red line: capability of all inverters together ({src}, {k * pmax:.1f} MVA "
@@ -540,15 +546,28 @@ def overview_captions(man, has_cap_uq, has_cap_pq):
 # RUN
 # ==============================================================================
 
-def run(folder: str, out_dir: str) -> int:
+def figure_options(cfg: dict | None = None) -> dict:
+    """Which capability lines to draw: eon_config.yaml, figures (read when eon_4
+    runs, so they can be switched without running eon_1 again)."""
+    if cfg is None:
+        try:
+            cfg = e2.ec.load_yaml(e2.ec.config_path(__file__))
+        except Exception:
+            cfg = {}
+    f = (cfg or {}).get("figures") or {}
+    return {k: bool(f.get(k, v)) for k, v in SHOW_DEFAULT.items()}
+
+
+def run(folder: str, out_dir: str, show: dict | None = None) -> int:
     if not os.path.isfile(os.path.join(folder, "eon_cases.csv")):
         _say(f"No eon_cases.csv in {folder} (run eon_1_reactive_power_cases.py first).")
         return 1
     rows, man = e2.load_run(folder)
+    show = show or figure_options()
     os.makedirs(out_dir, exist_ok=True)
-    f_uq, cap_uq = overview(rows, man, out_dir, "uq")
-    f_pq, cap_pq = overview(rows, man, out_dir, "pq")
-    c_uq, c_pq = overview_captions(man, cap_uq, cap_pq)
+    f_uq, cap_uq = overview(rows, man, out_dir, "uq", show)
+    f_pq, cap_pq = overview(rows, man, out_dir, "pq", show)
+    c_uq, c_pq = overview_captions(man, cap_uq, cap_pq, show["inverter_capability"])
     lines = [f"{os.path.basename(f_uq)}: {c_uq}", f"{os.path.basename(f_pq)}: {c_pq}", ""]
     rp = man.get("reactive_power", {})
     band = rp.get("inverter_u_range_pu", [0.85, 1.10])
@@ -568,13 +587,13 @@ def run(folder: str, out_dir: str) -> int:
                            " (apparent power limit; datasheet curve not given)."))
     cases = [r for r in rows if r["group"] in ("rfg", "six") and r["id"] != "N"]
     for r in cases:
-        p = case_figure(r, man, out_dir)
+        p = case_figure(r, man, out_dir, show)
         lines.append(f"{os.path.basename(p)}: {case_caption(r, man)}")
     with open(os.path.join(out_dir, "captions.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    if not cap_uq:
+    if show["plant_capability"] and not cap_uq:
         _say("No capability line: run eon_1 with reactive_power.sweeps: true.")
-    if not any(r.get("cap_lead_mvar") is not None for r in cases):
+    if show["case_capability"] and not any(r.get("cap_lead_mvar") is not None for r in cases):
         _say("No capability bars in the case plots: run eon_1 with "
              "reactive_power.case_capability: true.")
     _say(f"{2 + bool(f_lim) + bool(f_ipq) + len(cases)} figures and captions.txt "
