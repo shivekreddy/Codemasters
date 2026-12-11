@@ -1391,7 +1391,8 @@ def frt_page_caption(page, name, case=None, pmax_mw=None, names=None):
     names = names or dict(_PLOT_LABEL_DEFAULTS)
     head = frt_case_text(name, case, pmax_mw)
     if page == "POC":
-        where = (f" Results at the POC ({names['poc_busbar']}): "
+        bus = names["poc_busbar"]
+        where = (" Results at the POC" + (f" ({bus})" if bus != "POC" else "") + ": "
                  + _FRT_PANELS.format(p_note=" at the POC breaker, export positive"))
     else:
         m = re.fullmatch(r"GU Terminal(?: (\d+))?", page)
