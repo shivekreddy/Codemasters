@@ -1,12 +1,18 @@
 # ==============================================================================
 # GCC FRT: Export Plots
 # ==============================================================================
-# Step 4 of the FRT workflow. Writes the plot pages of the latest FRT_*
-# run folder (or paths.frt_run from the project config) as image files:
+# Step 4 of the FRT workflow. Writes every plot page of each case in the
+# latest FRT_* run folder (or paths.frt_run from the project config) as image
+# files, with a caption per image:
 #
 #   <paths.root>\PowerFactory Plots\FRT\<run folder>\
-#       <study case>\POC.png, GU Terminal 1.png, GU Terminal 2.png
-#       (one folder per study case)
+#       <study case>\POC.png, GU Terminal 1.png, GU Terminal 2.png, and
+#                    any other plot page of the case
+#       captions.txt   one line per image: "<study case>\POC.png: <caption>"
+#
+# The captions give the fault type, retained voltage, fault duration, P and
+# Q setpoints (from the run manifest of frt_1) and what the page shows, ready
+# to paste under the figure in the report.
 #
 # Folders are created when missing; existing files are overwritten. Cases
 # without simulation results are skipped (listed at the end). paths.root is

@@ -1230,6 +1230,9 @@ def pf_session(app, clear_output=True, maximize_output=True):
 #     Frequency\<run>\<study case> - Plot 1 - Main Results.png, ...
 # Folders are created when missing; existing files are overwritten; cases
 # without simulation results are skipped (listed in the summary).
+# FRT: every plot page of each case is exported (POC and GU Terminal first),
+# and captions.txt in the run folder holds one caption per image, built from
+# the run manifest that frt_1 wrote (like EON\eon_4 does for its figures).
 
 # Per study: run-folder prefix, output folder kind, plot pages to export (as
 # created by the frt_1 / freq_1 scripts; * = wildcard), and whether each study
@@ -1237,8 +1240,9 @@ def pf_session(app, clear_output=True, maximize_output=True):
 PLOT_STUDIES = {
     "FRT": {
         "prefix": "FRT", "kind": "frt_plots",
-        "pages": ["POC", "GU Terminal*"],
+        "pages": ["POC", "GU Terminal*", "*"],      # "*": every other page too
         "folder_per_case": True,
+        "captions": True,
     },
     "Frequency": {
         "prefix": "FREQ", "kind": "freq_plots",
@@ -1311,6 +1315,105 @@ def export_page(app, page, path, fmt="png"):
     return None
 
 
+# ------------------------------------------------------------------------------
+# FRT captions: one per exported image, "<case>\<page>.png: <caption>"
+# ------------------------------------------------------------------------------
+FRT_FAULT_TEXT = {
+    "three_phase":            "Three-phase fault",
+    "two_phase":              "Two-phase fault",
+    "single_phase_to_ground": "Single-phase-to-ground fault",
+    "two_phase_to_ground":    "Two-phase-to-ground fault",
+}
+_FRT_SHORT_TEXT = {"3PH": "Three-phase fault", "1PH": "Single-phase-to-ground fault",
+                   "2PH": "Two-phase fault"}
+_FRT_PANELS = ("phase voltages (top left), positive- and negative-sequence voltage "
+               "(top right), active and reactive power{p_note} (bottom left), and "
+               "positive-sequence active and reactive current and negative-sequence "
+               "reactive current (bottom right)")
+
+
+def load_run_manifest(cfg, run_name, prefix):
+    """The frt_1 / freq_1 run manifest of a run folder ({} if not found)."""
+    try:
+        man_dir = results_dir(cfg, "manifests", create=False)
+    except Exception:
+        return {}
+    for tag in dict.fromkeys([run_name, run_tag_of(run_name, prefix)]):
+        path = os.path.join(man_dir, f"{tag}_manifest.json") if tag else ""
+        if tag and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                return {}
+    return {}
+
+
+def _num(x, nd):
+    """1.0 -> '1', 0.05 -> '0.05' (no trailing zeros)."""
+    return f"{float(x):.{nd}f}".rstrip("0").rstrip(".")
+
+
+def frt_case_text(name, case=None, pmax_mw=None):
+    """
+    'Three-phase fault at the POC, retained voltage 0.05 pu for 150 ms (fault
+    at 1 s, cleared at 1.15 s); P = 409.0 MW (100 % Pmax), Q = 0 Mvar.'
+    case: the case entry of the run manifest; without it the case name
+    ('FRT 3PH 0.05 Q0') is read instead.
+    """
+    if not case:
+        m = re.match(r"FRT\s+(\w+)\s+([\d.]+)\s+(\w+)", name or "")
+        if not m:
+            return f"Case {name}."
+        ft = _FRT_SHORT_TEXT.get(m.group(1), f"{m.group(1)} fault")
+        return f"{ft} at the POC, retained voltage {m.group(2)} pu; {m.group(3)}."
+    ft = FRT_FAULT_TEXT.get(case.get("fault_type"), f"{case.get('fault_type', 'Fault')} fault")
+    txt = f"{ft} at the POC, retained voltage {_num(case['uret'], 3)} pu"
+    if case.get("t_fault") is not None and case.get("t_clear") is not None:
+        dur = (float(case["t_clear"]) - float(case["t_fault"])) * 1000.0
+        txt += (f" for {dur:.0f} ms (fault at {_num(case['t_fault'], 3)} s, "
+                f"cleared at {_num(case['t_clear'], 3)} s)")
+    parts = []
+    if case.get("psetp") is not None:
+        p = float(case["psetp"])
+        pct = f" ({p / float(pmax_mw) * 100:.0f} % Pmax)" if pmax_mw else ""
+        parts.append(f"P = {p:.1f} MW{pct}")
+    if case.get("qsetp") is not None:
+        q = float(case["qsetp"])
+        lab = case.get("q_label")
+        tag = f" ({lab})" if lab and lab != "Q0" else ""
+        parts.append(f"Q = {q:+.1f} Mvar{tag}" if q else "Q = 0 Mvar")
+    return txt + ("; " + ", ".join(parts) if parts else "") + "."
+
+
+def frt_page_caption(page, name, case=None, pmax_mw=None, names=None):
+    """Caption of one exported FRT plot page: the case, then what the page shows."""
+    names = names or dict(_PLOT_LABEL_DEFAULTS)
+    head = frt_case_text(name, case, pmax_mw)
+    if page == "POC":
+        where = (f" Results at the POC ({names['poc_busbar']}): "
+                 + _FRT_PANELS.format(p_note=" at the POC breaker, export positive"))
+    else:
+        m = re.fullmatch(r"GU Terminal(?: (\d+))?", page)
+        if m:
+            n = m.group(1) or "1"
+            label = f"GU terminal {m.group(1)}" if m.group(1) else "the GU terminal"
+            where = (f" Results at {label} ({names.get('gu_busbar' + n, 'GU ' + n)}, "
+                     f"{names.get('inverter' + n, 'Inverter ' + n)}): "
+                     + _FRT_PANELS.format(p_note=" of the inverter"))
+        else:
+            return head + f" Plot page '{page}'."
+    return head + where + ". Vertical lines: fault inception and clearance."
+
+
+def write_captions(out_dir, lines):
+    """captions.txt in out_dir, one 'file: caption' line per image."""
+    path = os.path.join(out_dir, "captions.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines).rstrip("\n") + "\n")
+    return path
+
+
 def export_study(app, label, spec, cfg, fmt="png"):
     """Export every case of the run folder of one study. Returns a summary."""
     app.PrintPlain(f"\n--- {label} " + "-" * (66 - len(label)))
@@ -1323,6 +1426,16 @@ def export_study(app, label, spec, cfg, fmt="png"):
     cases = sorted(run_folder.GetContents("*.IntCase"), key=lambda c: c.loc_name)
     app.PrintPlain(f"  Run folder : {run_folder.loc_name}   ({len(cases)} cases)")
     app.PrintPlain(f"  Output     : {out_dir}")
+
+    captions = []
+    if spec.get("captions"):
+        manifest = load_run_manifest(cfg, run_folder.loc_name, spec["prefix"])
+        meta = {c.get("name"): c for c in manifest.get("cases", [])}
+        pmax_mw = (manifest.get("plant") or {}).get("pmax_mw")
+        names = plot_label_names(cfg)
+        if not meta:
+            app.PrintWarn("  Run manifest not found: captions are read from the case "
+                          "names only (no times or setpoints).")
 
     n_files, no_results, failed = 0, [], []
     for case in cases:
@@ -1353,14 +1466,21 @@ def export_study(app, label, spec, cfg, fmt="png"):
             else:
                 written.append(page.loc_name)
                 n_files += 1
+                if spec.get("captions"):
+                    rel = os.path.relpath(path, out_dir)
+                    captions.append(f"{rel}: " + frt_page_caption(
+                        page.loc_name, name, meta.get(name), pmax_mw, names))
+        if written and spec.get("captions"):
+            captions.append("")
         if written:
             app.PrintPlain(f"  {name:28s} -> {', '.join(written)}")
 
     active = app.GetActiveStudyCase()
     if active is not None:
         active.Deactivate()
+    cap_path = write_captions(out_dir, captions) if captions else None
     return {"label": label, "files": n_files, "out": out_dir,
-            "no_results": no_results, "failed": failed}
+            "no_results": no_results, "failed": failed, "captions": cap_path}
 
 
 def export_plots(app, label, script_file, fmt="png"):
@@ -1394,6 +1514,8 @@ def export_plots(app, label, script_file, fmt="png"):
         app.PrintPlain("  No run folder found")
     else:
         app.PrintPlain(f"  {s['files']} plot(s) -> {s['out']}")
+        if s.get("captions"):
+            app.PrintPlain(f"  Captions  -> {s['captions']}")
         if s["no_results"]:
             app.PrintPlain(f"  Skipped, no simulation results ({len(s['no_results'])}): "
                            + ", ".join(s["no_results"]))

@@ -24,7 +24,7 @@ Working Scripts\
         frt_2_set_fault_impedance.py       tune the fault impedances (retained voltages)
         frt_3_export_raw_data.py           export the results to CSV
         frt_3b_export_selected_cases.py    export only a few cases, into a folder you choose
-        frt_4_export_plots.py              export the PowerFactory plot pages as PNG
+        frt_4_export_plots.py              export every plot page as PNG, with captions.txt
         frt_5_compliance_check.py          evaluate compliance, write the Excel workbook
         frt_6_reset_plot_scaling.py        put the plot y-axes back to their fixed ranges
         frt_7_fix_poc_power_sign.py        older runs only: flip the sign of the POC power and current curves
@@ -108,6 +108,7 @@ Everything is written under `root` (folders are created when missing):
     FRT Raw Data\<FRT run>\<case>\POC.csv, GU Terminal*.csv  + export_manifest.json   frt_3
     FRT Selected Cases\<FRT run>\<case>\...   (default of frt_3b; any folder set in the script)
     PowerFactory Plots\FRT\<FRT run>\<case>\POC.png, ...  frt_4
+    PowerFactory Plots\FRT\<FRT run>\captions.txt          frt_4
     FRT Results\<FRT run>\frt_results.xlsx (+ plots\)      frt_5
     Freq Raw Data\<FREQ run>\LFSMO_Step.csv + LFSMO_Step.json, ...  + export_manifest.json   freq_2
     Freq Selected Cases\<FREQ run>\FSM_Step.csv + FSM_Step.json, ...                     freq_2b
@@ -131,7 +132,7 @@ Every export and check uses the **latest** run by that timestamp unless
 | 2 | `frt_2_set_fault_impedance.py` | Optional. Writes R_f / X_f per retained voltage into the fault events of the latest run, so the retained voltage at the POC hits its target. Then rerun with `run_sim_only: true`. | `FAULT_IMPEDANCE` table, `DRY_RUN`, `RUN_TAG` |
 | 3 | `frt_3_export_raw_data.py` | One folder per case, one CSV per plot page (`POC.csv`, `GU Terminal.csv` or `GU Terminal 1.csv` + `GU Terminal 2.csv`), plus `export_manifest.json`. | none |
 | 3b | `frt_3b_export_selected_cases.py` | Optional. Same export as step 3 (identical files), but only for the cases in `CASES` (PowerFactory or report names, wildcards allowed, e.g. `"1P-60U-Qmax"`, `"FRT 2PH * Qmax"`) and into `OUTPUT_DIR` (default `<root>\FRT Selected Cases`). Exporting again into the same folder adds or replaces cases. Check them with `frt_5_compliance_check.py <folder>\<run folder>` from the command line. | `CASES`, `OUTPUT_DIR`, `RUN_FOLDER` |
-| 4 | `frt_4_export_plots.py` | PNG of every plot page, one folder per case. | `FORMAT` |
+| 4 | `frt_4_export_plots.py` | PNG of every plot page (POC and GU Terminal first, then any other page), one folder per case, and `captions.txt` in the run folder with one caption per image: fault type, retained voltage, fault duration, P and Q setpoints (from the frt_1 run manifest) and what the page shows. Without the manifest the caption is read from the case name. | `FORMAT` |
 | 5 | `frt_5_compliance_check.py` | Evaluates every case and writes `frt_results.xlsx`. | `PF_PLOTS`, `PF_TF` / `PF_TC` (event time overrides) |
 | 6 | `frt_6_reset_plot_scaling.py` | Utility, any time. Resets the y-axes on the POC and GU Terminal pages of every case (or `CASES`) of the latest run: voltages 0 to 1.4 pu, currents -1 to 1.4 pu, and the P / Q graph per page (POC, GU1, GU2 if the config has plant 2) to the min / max you enter (None = unchanged). The time axis is not touched. Use it after rescaling graphs by hand, before `frt_4_export_plots.py`. | `Y_RANGE_VOLTAGE`, `Y_RANGE_CURRENT`, `Y_RANGE_POWER`, `CASES`, `RUN_FOLDER` |
 | 7 | `frt_7_fix_poc_power_sign.py` | Older runs only (made before frt_1 v5.6, POC power and currents plotted on bus1, export negative). On the POC page it flips the power graph (P, Q) and the current graph (Ip1, Iq1, Iq2): per curve a Calculated Result (x -1) is added as a curve with the original colour and label, and the original is hidden. No rerun needed. GU current graphs only with `FLIP_GU_CURRENTS = True` (normally not needed: the inverter is generator oriented). Skips graphs already flipped or with a hand-made Calculated Result. `UNDO = True` removes what it added; `DRY_RUN = True` reports only; test on one case first. | `DRY_RUN`, `UNDO`, `FLIP_POC_POWER`, `FLIP_POC_CURRENTS`, `FLIP_GU_CURRENTS`, `CASES`, `RUN_FOLDER` |
