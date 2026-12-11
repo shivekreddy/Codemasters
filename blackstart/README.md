@@ -1,40 +1,32 @@
-# Blackstart / Network Restoration – EMT switching studies
+# Blackstart / Network Restoration – EMT switching studies (Magnum)
 
 Reusable PowerFactory automation for black-start energisation studies
 (transformer and OHL energisation, closing-instant sweeps, TOV compliance screening).
+Completely separate from `src/gcc_automation_tool`. It runs **inside the PF GUI**
+(`powerfactory.GetApplication()`).
 
 Status: **design discussion**. No code yet.
 
-- Background and lessons from the previous study (TenneT Central NL):
-  [`docs/handover_central_NL.md`](docs/handover_central_NL.md)
-- This folder is independent of `src/gcc_automation_tool` for now: that tool drives PF
-  externally (`GetApplicationExt`), this one runs **inside the PF GUI** (`GetApplication`).
+## Agreed architecture
 
-## Proposed layout (draft, under discussion)
+- **One engine file** (`blackstart_engine.py`). All logic lives here: study case,
+  scenario, event and result creation, flux handling, simulation, extraction, results
+  files, compliance and plots. Engineers do not edit it.
+- **One small study config** (`magnum.yaml`): element names (breakers, lines,
+  transformers, busbars), sequence, timestep, limits, output root.
+- **One ComPython entry** in PF that points at the engine + config and selects a mode.
+- Residual flux default: **+0.70 / −0.35 / −0.35 p.u.** (A/B/C) on the target transformer only.
+
+## Proposed layout
 
 ```
 blackstart/
 ├── README.md
+├── blackstart_engine.py         # the engine (not edited by users)
+├── magnum.yaml                  # study config (the only file users edit)
 ├── docs/
-│   └── handover_central_NL.md
-├── studies/                     # one YAML per study (single source of truth)
-│   └── example_study.yaml
-├── entry/
-│   └── run_blackstart.py        # thin ComPython entry script pasted/linked into PF
-├── src/blackstart/
-│   ├── config.py                # YAML load + validation (pure Python)
-│   ├── naming.py                # closing-instant parsing, event<->result pairing (pure)
-│   ├── peaks.py                 # peak / time-of-peak / envelope maths (pure)
-│   ├── compliance.py            # 1.56 p.u. gate, p.u. base handling (pure)
-│   ├── results.py               # incremental CSV writer, buffering, metadata, summary (pure)
-│   ├── pf/                      # everything that touches the PowerFactory API
-│   │   ├── model.py             # folder-aware case lookup, exact-object lookup
-│   │   ├── flux.py              # clear / set / verify / report residual flux
-│   │   ├── events.py            # EvtSwitch in/out of service, restore default
-│   │   ├── sim.py               # ComInc / ComSim config + execution, fail-stop
-│   │   ├── extract.py           # native ElmRes extraction (FindColumn on exact object)
-│   │   └── preflight.py         # variable / pairing / writability checks
-│   ├── runner.py                # run_case, run_sequence, resume, extract-only
-│   └── plots.py                 # matplotlib, run OUTSIDE PF from exported data
-└── tests/                       # pytest with a fake `app` / ElmRes, no PF needed
+│   ├── handover_central_NL.md   # lessons from the previous study
+│   └── naming_convention.md     # generated names for PF objects and files
+├── legacy/                      # Central NL scripts, reference only
+└── tests/                       # pytest against the engine with a fake PF app
 ```
