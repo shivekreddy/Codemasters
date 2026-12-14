@@ -210,8 +210,13 @@ def table_plant(man):
     pm = float(man["plant"]["pmax_mw"])
     rp = man.get("reactive_power", {})
     rows = [["Connection point voltage", f"{man['plant'].get('poc_voltage_kv')} kV"],
-            ["RfG type / module", f"Type {man['plant'].get('module_type', '-')}, "
-                                  f"{str(man['plant'].get('module', 'ppm')).upper()}"],
+            (["Module and type",
+              f"Electricity storage module (N-ESM, PPM requirements), type "
+              f"{(man.get('pmax') or {}).get('esm_type') or man['plant'].get('module_type', '-')} "
+              "by maximum capacity (ESMCVD 2.0 3.1: type D at Pmax of 60 MW or more)"]
+             if str(man["plant"].get("module", "ppm")).lower() == "esm" else
+             ["RfG type / module", f"Type {man['plant'].get('module_type', '-')}, "
+                                   f"{str(man['plant'].get('module', 'ppm')).upper()}"]),
             ["Pmax at the connection point",
              f"{pm:.2f} MW ({'determined' if (man.get('pmax') or {}).get('mode') == 'determined' else 'given'})"]]
     if m.get("installed_mva"):
@@ -306,12 +311,27 @@ def draft_text(rows, man, loading=None):
     out = ["DRAFT TEXT generated from the simulation results: check and edit before use.", ""]
 
     name = (man.get("project") or {}).get("name")
-    s = (f"The reactive power capability of the {name + ' ' if name else ''}"
-         f"power park module was simulated in PowerFactory against Netcode elektriciteit "
-         f"Art. 3.19 and the NBNL compliance verification document "
-         f"({man['requirements'].get('meta', {}).get('document', '')}), case table "
-         f"{man['case_table']}, at the connection point "
-         f"({man['plant'].get('poc_voltage_kv')} kV).")
+    if str(man["plant"].get("module", "ppm")).lower() == "esm":
+        t = (man.get("pmax") or {}).get("esm_type") or man["plant"].get("module_type", "D")
+        mode = man.get("mode", "discharging")
+        s = (f"The reactive power capability of the {name + ' ' if name else ''}"
+             f"electricity storage module was simulated in PowerFactory in {mode} mode, "
+             f"at the connection point ({man['plant'].get('poc_voltage_kv')} kV). The module is "
+             f"a type {t} N-ESM by its maximum capacity (type D at a maximum capacity of 60 MW "
+             "or more, NBNL ESMCVD 2.0 paragraph 3.1) and meets the requirements of a power park "
+             "module (Netcode elektriciteit Art. 2.16); the reactive power capability "
+             "(NBNL RfG compliance verification 4.2.8, Netcode elektriciteit Art. 3.19) applies "
+             "in generation and in consumption mode (ESMCVD 2.0 paragraph 4.1).")
+        if mode == "charging":
+            s += (" In charging mode every case is simulated at the negative active power "
+                  "(consumption) with the same voltage, reactive power requirement and footnotes.")
+    else:
+        s = (f"The reactive power capability of the {name + ' ' if name else ''}"
+             f"power park module was simulated in PowerFactory against Netcode elektriciteit "
+             f"Art. 3.19 and the NBNL compliance verification document "
+             f"({man['requirements'].get('meta', {}).get('document', '')}), case table "
+             f"{man['case_table']}, at the connection point "
+             f"({man['plant'].get('poc_voltage_kv')} kV).")
     inv = m.get("inverters") or []
     if inv:
         s += (" The model represents " + " and ".join(
@@ -333,6 +353,7 @@ def draft_text(rows, man, loading=None):
     pm = man.get("pmax") or {}
     if pm.get("mode") == "determined":
         s += (" Pmax is the highest value at which every case passes"
+              + (" in discharging and in charging mode" if man.get("charging") else "")
               + (f" (search step {pm['tol_mw']:.3g} MW)" if pm.get("tol_mw") else "") + ".")
         if pm.get("limiting_case"):
             lim = str(pm["limiting_case"])
@@ -433,6 +454,20 @@ def run(folder: str, out_dir: str, loading_csv: str | None = None) -> int:
         _say(f"No eon_cases.csv in {folder} (run eon_1_reactive_power_cases.py first).")
         return 1
     rows, man = e2.load_run(folder)
+    loading = read_loading(loading_csv)
+    for mode in ("discharging", "charging"):
+        rm, mm = e2.mode_rows(rows, man, mode, mirror=False)
+        if rm:
+            _run_mode(rm, mm, out_dir if mode == "discharging"
+                      else os.path.join(out_dir, "Charging"), loading)
+    if loading is None:
+        _say("No eon_element_loading.csv found: run eon_3 first to have the element "
+             "loading in draft_text.txt.")
+    return 0
+
+
+def _run_mode(rows, man, out_dir, loading):
+    """Tables, notes and draft text of one mode (charging: P negative, ids without -CH)."""
     pmax = float(man["plant"]["pmax_mw"])
     os.makedirs(out_dir, exist_ok=True)
     rfg = [r for r in rows if r["group"] == "rfg"]
@@ -452,18 +487,13 @@ def run(folder: str, out_dir: str, loading_csv: str | None = None) -> int:
     put("table_6_plant_data.csv", *table_plant(man))
     with open(os.path.join(out_dir, "notes.txt"), "w", encoding="utf-8") as f:
         f.write(notes_text(man))
-    loading = read_loading(loading_csv)
     with open(os.path.join(out_dir, "draft_text.txt"), "w", encoding="utf-8") as f:
         f.write(draft_text(rows, man, loading))
     written += ["notes.txt", "draft_text.txt"]
     if not man.get("model"):
         _say("No plant data in the manifest (run made with an older eon_1): table 6 is "
              "short and table 4 gives pu only.")
-    if loading is None:
-        _say("No eon_element_loading.csv found: run eon_3 first to have the element "
-             "loading in draft_text.txt.")
     _say(f"{len(written)} files written to:\n  {out_dir}")
-    return 0
 
 
 def default_folders(script_file: str | None = None) -> tuple[str, str, str]:

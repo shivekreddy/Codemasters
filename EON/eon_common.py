@@ -75,6 +75,44 @@ def case_table_name(cfg: dict, req: dict) -> str:
 
 
 # ==============================================================================
+# ELECTRICITY STORAGE MODULE (ESM)
+# ==============================================================================
+CHARGING_SUFFIX = "-CH"          # case id of the charging copy, e.g. C07-CH
+
+
+def is_esm(cfg: dict) -> bool:
+    return str(cfg["plant"].get("module", "ppm")).lower() == "esm"
+
+
+def charging_on(cfg: dict) -> bool:
+    """Cases also run charging: reactive_power.charging, else on for an ESM
+    (ESMCVD 2.0 4.1: the requirements apply in generation and consumption mode)."""
+    v = (cfg.get("reactive_power") or {}).get("charging")
+    return is_esm(cfg) if v is None else bool(v)
+
+
+def esm_type(pmax_mw: float) -> str:
+    """ESM type from the maximum capacity only (ESMCVD 2.0 3.1, Figure 1.1;
+    Netcode Art. 2.16): A 0.8 kW-1 MW, B 1-50 MW, C 50-60 MW, D >= 60 MW.
+    The connection voltage plays no part (unlike a PGM, where a connection at
+    110 kV or above makes it type D)."""
+    p = float(pmax_mw)
+    return "D" if p >= 60.0 else "C" if p >= 50.0 else "B" if p >= 1.0 else "A"
+
+
+def mode_of(case: dict) -> str:
+    return case.get("mode") or ("charging" if str(case.get("id", "")).endswith(CHARGING_SUFFIX)
+                                else "discharging")
+
+
+def footnote_applies(req: dict, fn, kv) -> bool:
+    """A footnote applies unless its p_reduction entry has applies_below_kv and
+    the connection is at or above it (Art. 3.15 sub 9: below 110 kV only)."""
+    lim = ((req.get("p_reduction") or {}).get(str(fn)) or {}).get("applies_below_kv")
+    return lim is None or kv is None or float(kv) < float(lim)
+
+
+# ==============================================================================
 # REQUIREMENTS (pure)
 # ==============================================================================
 
@@ -143,9 +181,12 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     rows = list(req["case_tables"][table])
     if rp.get("reference_case", True):
         rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None, "id": "N"}] + rows
+    kv = cfg["plant"].get("poc_voltage_kv")
     for row in rows:
         u, p, mode, fn = float(row["u"]), float(row["p"]), row["q"], row.get("footnote")
         fn = str(fn) if fn is not None else None
+        if fn is not None and not footnote_applies(req, fn, kv):
+            fn = None                                # e.g. footnote 3 at 110 kV or above
         red = req.get("p_reduction", {}).get(fn) if fn else None
         variants = [("", mode, q_target(mode, u, p))]
         if mode == "none" and rp.get("split_case_13", True):
@@ -176,6 +217,18 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
                         "u": u6, "p": float(p), "q_mode": mode,
                         "q_target": q_target(mode, u6, float(p)), "footnote": None,
                         "p_reduction_allowed": False, "p_min": None})
+    for c in out:
+        c["mode"] = "discharging"
+    if charging_on(cfg):
+        # ESM: every case and point again in consumption mode (charging) at
+        # P = -P, with the same U, the same Q requirement (taken at |P|) and the
+        # same footnote; a footnote reduction lowers |P| (p_min negative)
+        for c in [c for c in out if c["group"] in ("rfg", "six")]:
+            ch = dict(c, id=c["id"] + CHARGING_SUFFIX, mode="charging", p=-c["p"] if c["p"] else 0.0,
+                      name=(f"EON CH {c['id']} U{c['u']:.3f} "
+                            f"P{-c['p'] * 100 if c['p'] else 0.0:.0f} {c['q_mode']}"),
+                      p_min=None if c["p_min"] is None else -c["p_min"])
+            out.append(ch)
     if rp.get("sweeps", False):
         qreq = float(rp.get("sweep_q_request", 0.45))
         for p in rp.get("sweep_pq_p", []):

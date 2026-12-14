@@ -90,13 +90,15 @@ def _profiles(man):
 
 
 def _uq_area(ax, uq):
-    """Required U-Q/Pmax area (Art. 3.19 sub 1, 2), 0.90-1.10 pu."""
+    """Required U-Q/Pmax area (Art. 3.19 sub 1, 2: 0.90-1.10 pu; Art. 3.30 at
+    300 kV or above: 0.90-1.05 pu), up to the highest voltage of the profile."""
     import numpy as np
-    uu = np.linspace(0.90, 1.10, 300)
+    top = max(float(x[0]) for x in uq["supply"] + uq["absorb"])
+    uu = np.linspace(0.90, top, 300)
     ax.fill_betweenx(uu, -_interp(uq["absorb"], uu), _interp(uq["supply"], uu), color=REQ_FILL, lw=0)
     ax.plot(_interp(uq["supply"], uu), uu, color=REQ_LINE, lw=1.2)
     ax.plot(-_interp(uq["absorb"], uu), uu, color=REQ_LINE, lw=1.2)
-    for u in (0.90, 1.10):                       # bottom and top of the voltage band
+    for u in (0.90, top):                        # bottom and top of the voltage band
         ax.plot([-_interp(uq["absorb"], u), _interp(uq["supply"], u)], [u, u],
                 color=REQ_LINE, lw=1.2)
 
@@ -158,6 +160,11 @@ def _inverter_lines(ax, man, kind):
         ax.plot(x, y, color=INV, lw=1.4, zorder=2)
         xs += [float(v) for v in np.atleast_1d(x)]
     return xs
+
+
+def _p_label(man, text):
+    """Axis label of active power; charging figures show |P| (P negative)."""
+    return text + ("  (charging: |P|)" if (man or {}).get("mode") == "charging" else "")
 
 
 def case_no(cid):
@@ -240,7 +247,7 @@ def overview(rows, man, out_dir, kind, show=None):
         y_of = lambda r: r["p_poc_mw"] / pmax                             # noqa: E731
         sweep, key = "sweep_pq", "p_target"
         ax.set_ylim(-0.03, 1.06)
-        ax.set_ylabel("P/Pmax at the POC")
+        ax.set_ylabel(_p_label(man, "P/Pmax at the POC"))
 
     show = show or SHOW_DEFAULT
     has_cap, xs = False, []
@@ -314,7 +321,7 @@ def case_figure(r, man, out_dir, show=None):
         y_req = r["p_target"]
         y_res = r["p_poc_mw"] / pmax if conv else y_req
         ax.set_ylim(-0.03, 1.06)
-        ax.set_ylabel("P/Pmax at the POC", fontsize=8)
+        ax.set_ylabel(_p_label(man, "P/Pmax at the POC"), fontsize=8)
     else:
         _uq_area(ax, uq)
         y_req = r["u_target"]
@@ -483,7 +490,7 @@ def inverter_pq_figure(rows, man, out_dir):
     ax.set_xlim(-1.1, 1.1)
     ax.set_ylim(-0.03, 1.12)              # figure size keeps the circle round
     ax.set_xlabel("Q / Srated at the inverter  (+ supply / lagging)", fontsize=8)
-    ax.set_ylabel("P / Srated at the inverter", fontsize=8)
+    ax.set_ylabel(_p_label(man, "P / Srated at the inverter"), fontsize=8)
     h = [Patch(color=REQ_FILL, label=area),
          Line2D([], [], marker="o", ms=4.5, color=INK, ls="none",
                 label="Most loaded inverter per case")]
@@ -504,7 +511,9 @@ def case_caption(r, man):
     margin 0.0005 pu. This case limits Pmax.'"""
     e = e2.evaluate(r, man)
     pmax = float(man["plant"]["pmax_mw"])
-    head = (f"Case {case_no(r['id'])}: U {r['u_target']:.2f} pu, P {r['p_target'] * 100:.0f} %, "
+    ch = r.get("mode") == "charging"             # rows from e2.mode_rows: P given as |P|
+    head = (f"Case {case_no(r['id'])}{', charging' if ch else ''}: U {r['u_target']:.2f} pu, "
+            f"P {'-' if ch and r['p_target'] else ''}{r['p_target'] * 100:.0f} %, "
             f"{Q_CAPTION.get(r['q_mode'], r['q_mode'])}.")
     if not r["converged"]:
         return head + " Not fulfilled: load flow not converged."
@@ -514,7 +523,7 @@ def case_caption(r, man):
     b = e.get("binding")
     lim = LIMIT_TEXT.get(b, b)
     if r.get("p_reduced"):
-        txt = (f" Fulfilled with P reduced to {r['p_poc_mw'] / pmax * 100:.1f} % "
+        txt = (f" Fulfilled with {'|P|' if ch else 'P'} reduced to {r['p_poc_mw'] / pmax * 100:.1f} % "
                f"(footnote {r['footnote']})" + (f"; limiting: {lim}." if b else "."))
     else:
         txt = " Fulfilled" + (f"; limiting: {lim}, margin {e['margins'][b]:.4f} pu." if b else ".")
@@ -560,21 +569,42 @@ def figure_options(cfg: dict | None = None) -> dict:
 
 
 def run(folder: str, out_dir: str, show: dict | None = None) -> int:
+    """Figures of the discharging cases in out_dir and, when the run has
+    charging cases (ESM), the same figures for charging in out_dir\\Charging."""
     if not os.path.isfile(os.path.join(folder, "eon_cases.csv")):
         _say(f"No eon_cases.csv in {folder} (run eon_1_reactive_power_cases.py first).")
         return 1
     rows, man = e2.load_run(folder)
     show = show or figure_options()
+    rc = 0
+    for mode in ("discharging", "charging"):
+        rm, mm = e2.mode_rows(rows, man, mode)
+        if not rm:
+            continue
+        if mode == "charging":
+            # the capability sweeps are run discharging only
+            rm = [r for r in rm if not r["group"].startswith("sweep")]
+        rc |= _run_mode(rm, mm, out_dir if mode == "discharging"
+                        else os.path.join(out_dir, "Charging"), show)
+    return rc
+
+
+def _run_mode(rows, man, out_dir, show):
+    charging = man.get("mode") == "charging"
     os.makedirs(out_dir, exist_ok=True)
     f_uq, cap_uq = overview(rows, man, out_dir, "uq", show)
     f_pq, cap_pq = overview(rows, man, out_dir, "pq", show)
     c_uq, c_pq = overview_captions(man, cap_uq, cap_pq, show["inverter_capability"])
+    if charging:
+        c_uq = "Charging (P negative, shown as |P|). " + c_uq
+        c_pq = "Charging (P negative, shown as |P|). " + c_pq
     lines = [f"{os.path.basename(f_uq)}: {c_uq}", f"{os.path.basename(f_pq)}: {c_pq}", ""]
     rp = man.get("reactive_power", {})
     band = rp.get("inverter_u_range_pu", [0.85, 1.10])
     f_lim = inverter_limits_figure(rows, man, out_dir)
     if f_lim:
-        lines.insert(2, f"{os.path.basename(f_lim)}: Inverter terminal voltage, lowest to "
+        lines.insert(2, f"{os.path.basename(f_lim)}: " + ("Charging. " if charging else "")
+                        + "Inverter terminal voltage, lowest to "
                         f"highest over all inverters, against the allowed range "
                         f"{band[0]:.2f}-{band[1]:.2f} pu (top), and the highest inverter current "
                         f"and apparent power in pu of the inverter rating against the limit "
@@ -582,7 +612,8 @@ def run(folder: str, out_dir: str, show: dict | None = None) -> int:
                         f"higher than the apparent power (I = S / U).")
     f_ipq, sheet = inverter_pq_figure(rows, man, out_dir)
     if f_ipq:
-        lines.insert(2, f"{os.path.basename(f_ipq)}: Operating point of the most loaded "
+        lines.insert(2, f"{os.path.basename(f_ipq)}: " + ("Charging. " if charging else "")
+                        + "Operating point of the most loaded "
                         "inverter in each case on the inverter P-Q diagram"
                         + (" (capability from the datasheet)." if sheet else
                            " (apparent power limit; datasheet curve not given)."))

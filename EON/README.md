@@ -8,6 +8,36 @@ Basis: NBNL "RfG compliance verification Power generating modules type B, C and 
 §4.2.8 *Reactive power capability simulations*, and Netcode elektriciteit Art. 3.19 sub 1-9
 (PPM). Footnotes come from Art. 3.19 sub 3 and 7 and Art. 3.15 sub 9a.
 
+## Electricity storage module (ESM) type D
+
+Set `plant.module: "esm"` (the default in `eon_config.yaml`). Basis: NBNL "Electricity Storage
+Modules compliance verification" (ESMCVD) v2.0.
+
+- **Requirements:** an N-ESM (converter connected) meets the requirements of a power park
+  module (ESMCVD §3.1). §4.2.8 applies to ESM type B, C and D (ESMCVD Table 1), so the PPM
+  profiles and case tables are used.
+- **ESM type:** set by the maximum capacity only: type D at Pmax ≥ 60 MW (ESMCVD §3.1,
+  Figure 1.1). The PGM rule "type D when connected at 110 kV or above" does not apply to an
+  ESM. eon_1 prints the type from the Pmax of the run and warns if it is not D, and the tables
+  and draft text state the type by Pmax, never by voltage.
+- **Charging:** the requirements apply in generation and in consumption mode (ESMCVD §4.1).
+  Every case and point is therefore run a second time charging:
+  - P = -P, with the same U, Q requirement and footnote (ids `C07-CH`, study cases `EON CH ...`);
+  - a footnote reduction lowers |P|, e.g. to -94.4 % (footnote 1: not below -93 %);
+  - before the cases, eon_1 checks that P at the POC follows a negative setpoint, and stops if
+    the storage units cannot take negative P;
+  - Pmax is the highest value at which every case passes in **both** modes;
+  - set `reactive_power.charging: false` to switch this off.
+- **Output:** eon_2 lists both modes in one workbook. eon_4 and eon_5 write the discharging
+  figures and tables as before, and the charging ones to a `Charging` subfolder:
+  - figures show |P| and say "charging" in the captions;
+  - tables keep P negative.
+- **Footnote 3** (Art. 3.15 sub 9a, P down to 80 % at 0.85-0.90 pu) applies only to a
+  connection **below 110 kV**. This also holds for an ESM (ESMCVD §3.6). At 110 kV or above,
+  case 13 keeps P at 100 %.
+- **Connection at 300 kV or above:** the 12-case table with the Art. 3.30 U-Q profile (supply
+  0.33 from 0.90 to 1.00 pu, falling to 0 at 1.05 pu; absorb 0.33 from 0.95 to 1.05 pu).
+
 ## Checklist for a new plant
 
 1. **Copy the whole `EON` folder** to the project: the six `eon_*` scripts, `eon_common.py`,

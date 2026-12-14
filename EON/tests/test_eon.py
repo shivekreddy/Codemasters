@@ -48,6 +48,20 @@ def cfg(**rp):
     return base
 
 
+def cfg66(**rp):
+    """As cfg, connection at 66 kV: footnote 3 (Art. 3.15 sub 9, below 110 kV) applies."""
+    c = cfg(**rp)
+    c["plant"]["poc_voltage_kv"] = 66.0
+    return c
+
+
+def esm_cfg(**rp):
+    """ESM (N-ESM) at 220 kV: charging cases on."""
+    c = cfg(**rp)
+    c["plant"].update(module="esm", module_type="D", poc_voltage_kv=220.0)
+    return c
+
+
 # ==============================================================================
 # Requirements and case list
 # ==============================================================================
@@ -74,7 +88,7 @@ def test_case_table_selection():
 
 
 def test_rfg_cases_reference_and_case_13_split():
-    cases = ec.case_list(cfg(), REQ, "ppm_lt_300kV")
+    cases = ec.case_list(cfg66(), REQ, "ppm_lt_300kV")
     rfg = [c for c in cases if c["group"] == "rfg"]
     t = {c["id"]: c for c in rfg}
     assert [c["id"] for c in rfg] == ["N"] + [f"C{k:02d}" for k in range(1, 13)] + ["C13A", "C13B"]
@@ -344,11 +358,11 @@ def test_pmax_search_finds_highest_passing_pmax(monkeypatch):
     ns, app = load_eon1(), FakePF()
     app.inv.sgn, app.inv.ngnum = 200.0, 1
     pl = plant(ns, app)
-    pl.cfg = cfg()
+    pl.cfg = cfg66()
     pl.cfg["pmax_search"] = {"min_mw": None, "max_mw": 250.0, "tol_mw": 0.1,
                              "scan_above_mw": 0}
     pl.pmax = None
-    rfg = [c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
+    rfg = [c for c in ec.case_list(cfg66(), REQ, "ppm_lt_300kV") if c["group"] == "rfg"]
     q13 = next(c["q_target"] for c in rfg if c["id"] == "C13B")
     expect = 200.0 * 0.85 / math.hypot(0.8, q13)
     lines = []
@@ -898,3 +912,202 @@ def test_inverter_line_in_pq_overview_only(tmp_path):
         plt.close("all")
     uq, pq = e4.overview_captions(man, True, True)
     assert "Red line" not in uq and "Red line" in pq
+
+
+
+# ==============================================================================
+# Electricity storage module (NBNL ESMCVD 2.0): type by Pmax, charging mode,
+# footnote 3 below 110 kV only, Art. 3.30 profile at 300 kV or above
+# ==============================================================================
+
+def test_footnote_3_only_below_110_kv():
+    """Art. 3.15 sub 9 applies to a connection below 110 kV: at 110 kV and above
+    case 13 has no footnote and keeps P at 100 %."""
+    t66 = {c["id"]: c for c in ec.case_list(cfg66(), REQ, "ppm_lt_300kV")}
+    t110 = {c["id"]: c for c in ec.case_list(cfg(), REQ, "ppm_lt_300kV")}
+    assert t66["C13A"]["footnote"] == "3" and t66["C13A"]["p_min"] == 0.80
+    assert t110["C13A"]["footnote"] is None and not t110["C13A"]["p_reduction_allowed"]
+    assert t110["C13B"]["p_min"] is None
+    assert t110["C12"]["footnote"] == "2" and t110["C01"]["footnote"] == "1"   # others unchanged
+
+
+@pytest.mark.parametrize("p,t", [(0.5, "A"), (1.0, "B"), (49.9, "B"), (50.0, "C"),
+                                 (59.99, "C"), (60.0, "D"), (189.6, "D")])
+def test_esm_type_by_pmax_only(p, t):
+    assert ec.esm_type(p) == t
+
+
+def test_esm_case_list_charging_copies():
+    c = esm_cfg(sweeps=False)
+    assert ec.is_esm(c) and ec.charging_on(c)
+    assert ec.case_table_name(c, REQ) == "ppm_lt_300kV"          # N-ESM: PPM table
+    cases = ec.case_list(c, REQ, "ppm_lt_300kV")
+    dis = [x for x in cases if x["mode"] == "discharging"]
+    ch = [x for x in cases if x["mode"] == "charging"]
+    assert len(dis) == len(ch) == 15 + 6
+    t = {x["id"]: x for x in cases}
+    for d in dis:
+        x = t[d["id"] + "-CH"]
+        assert x["p"] == -d["p"] and x["u"] == d["u"] and x["q_target"] == d["q_target"]
+        assert x["footnote"] == d["footnote"] and x["q_mode"] == d["q_mode"]
+        assert x["p_min"] == (None if d["p_min"] is None else -d["p_min"])
+        assert x["name"].startswith("EON CH " + d["id"] + " ") and x["name"] != d["name"]
+    assert t["C01-CH"]["p_min"] == -0.93 and t["C13A-CH"]["footnote"] is None   # 220 kV
+    assert len({x["name"] for x in cases}) == len(cases)          # study case names unique
+    assert not ec.charging_on(esm_cfg(charging=False)) and not ec.charging_on(cfg())
+    assert ec.charging_on(cfg(charging=True))
+
+
+def test_ge_300kv_profile_art_3_30():
+    for u, sup, ab in ((0.90, 0.33, 0.0), (1.00, 0.33, 0.33), (1.025, 0.165, 0.33),
+                       (1.05, 0.0, 0.33), (0.925, 0.33, 0.165)):
+        assert ec.q_required(REQ, "ppm_ge_300kV", "esm", u, 1.0, "supply") == pytest.approx(sup)
+        assert ec.q_required(REQ, "ppm_ge_300kV", "esm", u, 1.0, "absorb") == pytest.approx(ab)
+    c = esm_cfg(sweeps=False)
+    c["plant"]["poc_voltage_kv"] = 380.0
+    assert ec.case_table_name(c, REQ) == "ppm_ge_300kV"
+    assert len(ec.case_list(c, REQ, "ppm_ge_300kV")) == 2 * (14 + 6)   # N, 1-11, 12A, 12B
+
+
+def test_charging_case_reduces_abs_p_within_footnote(monkeypatch):
+    """Case 2 charging (P -100 %, Q +0.33) with a converter of 1.03 Pmax: P 1.0 and
+    Q 0.33 need 1.053 Pmax, so |P| is reduced (footnote 1, not below 0.93)."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.orientation = -1                       # as found by check_controls
+    c2 = next(c for c in ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV") if c["id"] == "C02-CH")
+    r = pl.run_case(c2)
+    assert r["p_reduced"] and -0.99 <= r["p_final_pu"] <= -0.93
+    assert r["p_poc_mw"] < 0 and r["q_poc_mvar"] == pytest.approx(0.33 * PMAX, abs=0.02)
+    assert pl.acceptable(c2, r)
+    row = ns["row_for"](c2, r)
+    assert row["mode"] == "charging"
+    e = e2.evaluate(dict(row, converged=True, u_poc=r["u_poc"], p_reduced=True,
+                         p_target=-1.0, p_min_allowed=-0.93, footnote="1"), {
+        "plant": {"pmax_mw": PMAX}, "reactive_power": cfg()["reactive_power"]})
+    assert e["checks"]["P"] and e["checks"]["Q"]
+
+
+def test_charging_floor_and_no_reduction_cases(monkeypatch):
+    """Converter 0.95 Pmax: case 7 charging (no footnote) fails at -100 %, and
+    case 2 charging cannot pass above the footnote floor -0.93."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.95 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.orientation = -1
+    t = {c["id"]: c for c in ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV")}
+    r7 = pl.run_case(t["C07-CH"])
+    assert not r7["p_reduced"] and not pl.acceptable(t["C07-CH"], r7)
+    r2 = pl.run_case(t["C02-CH"])
+    assert not pl.acceptable(t["C02-CH"], r2) and "not met" in r2["flags"]
+
+
+def test_check_controls_charging(monkeypatch):
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    lines = []
+    pl.check_controls(PMAX, lines.append, charging=True)
+    assert any("charging, P setpoint" in x for x in lines)
+    solve = app.solve
+
+    def no_charge():                              # units cannot take negative P
+        app.pfc.psetp = max(app.pfc.psetp, 0.0)
+        return solve()
+    app.ldf.Execute = no_charge
+    with pytest.raises(RuntimeError, match="Charging"):
+        pl.check_controls(PMAX, lambda t: None, charging=True)
+
+
+def test_pmax_search_covers_charging_cases(monkeypatch):
+    """Charging cases are part of the Pmax search: a plant that cannot charge
+    beyond 150 MW limits Pmax to 150 MW although discharging allows more."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 400.0)
+    ns, app = load_eon1(), FakePF()
+    app.inv.sgn, app.inv.ngnum = 400.0, 1
+    pl = plant(ns, app)
+    pl.orientation = -1
+    solve = app.solve
+
+    def capped():
+        app.pfc.psetp = max(app.pfc.psetp, -150.0)
+        return solve()
+    app.ldf.Execute = capped
+    c = esm_cfg(sweeps=False, six_point=False)
+    pl.cfg = c
+    pl.cfg["pmax_search"] = {"max_mw": 250.0, "tol_mw": 0.1, "scan_above_mw": 0}
+    pl.pmax = None
+    rfg = [x for x in ec.case_list(c, REQ, "ppm_lt_300kV") if x["group"] == "rfg"]
+    pmax, lim, log, _ = pl.search_pmax(rfg, lambda t: None)
+    # charging holds -150 MW: passes up to 150 MW + the P tolerance (0.1 % Pmax)
+    assert 149.8 <= pmax <= 150.0 * 1.001 + 1e-6 and "-CH" in lim.split()[0]
+
+
+def esm_run(tmp_path):
+    """Every ESM case run on the fake plant, written as an eon_1 run."""
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.orientation = -1
+    c = esm_cfg(sweeps=False)
+    cases = ec.case_list(c, REQ, "ppm_lt_300kV")
+    rows = []
+    for k, case in enumerate(cases):
+        r = pl.run_case(case)
+        p, q = r["p_poc_mw"] / SMAX, r["q_poc_mvar"] / SMAX
+        r.update(unit_smax_p_pu=p, unit_smax_q_pu=q, unit_smax_pu=math.hypot(p, q),
+                 taps=json.dumps({"TR HV": k % 3}))
+        rows.append(ns["row_for"](case, r))
+    write_run(str(tmp_path), rows, cases)
+    mp = os.path.join(str(tmp_path), "eon_manifest.json")
+    man = json.load(open(mp))
+    man.update(model=MODEL, charging=True, plant=c["plant"])
+    man["pmax"] = {"mode": "determined", "esm_type": "D",
+                   "limiting_case": "C07-CH (U 1.100, P -100 %, zero): inverter Umax 1.101 pu > 1.1"}
+    json.dump(man, open(mp, "w"))
+    return str(tmp_path)
+
+
+def test_esm_check_figures_tables(tmp_path):
+    import eon_4_capability_figures as e4
+    import eon_5_report_tables as e5
+    folder = esm_run(tmp_path)
+    rows, man = e2.load_run(folder)
+    assert {r["mode"] for r in rows} == {"discharging", "charging"}
+    res = {r["id"]: e2.evaluate(r, man)["result"] for r in rows}
+    assert res["C02-CH"] == "PASS" and res["C07-CH"] == "PASS" and res["S1-CH"] == "PASS"
+    # mode_rows: charging as |P|, ids without -CH, limiting case of that mode only
+    rc, mc = e2.mode_rows(rows, man, "charging")
+    assert all(not r["id"].endswith("-CH") for r in rc) and min(r["p_target"] for r in rc) >= 0
+    assert mc["pmax"]["limiting_case"].startswith("C07 ") and mc["mode"] == "charging"
+    rd, md = e2.mode_rows(rows, man, "discharging")
+    assert md["pmax"]["limiting_case"] is None and len(rd) == len(rc)
+    rn, _ = e2.mode_rows(rows, man, "charging", mirror=False)
+    assert next(r for r in rn if r["id"] == "C02")["p_target"] == -1.0
+    assert e2.run(folder, os.path.join(folder, "x.xlsx")) == 0
+    figs = os.path.join(folder, "figs")
+    assert e4.run(folder, figs, dict(e4.SHOW_DEFAULT)) == 0
+    for f in ("fig_uq_overview.png", "case_C07.png", os.path.join("Charging", "case_C07.png"),
+              os.path.join("Charging", "case_S1.png"), os.path.join("Charging", "captions.txt")):
+        assert os.path.isfile(os.path.join(figs, f)), f
+    cap = open(os.path.join(figs, "Charging", "captions.txt"), encoding="utf-8").read()
+    assert "Case 7, charging: U 1.10 pu, P -100 %" in cap and "This case limits Pmax." in cap
+    assert "Charging (P negative, shown as |P|)." in cap
+    capd = open(os.path.join(figs, "captions.txt"), encoding="utf-8").read()
+    assert "charging" not in capd.lower() and "limits Pmax" not in capd
+    tabs = os.path.join(folder, "tabs")
+    assert e5.run(folder, tabs) == 0
+    t1 = list(csv.reader(open(os.path.join(tabs, "Charging", "table_1_scenarios.csv"),
+                              encoding="utf-8-sig")))
+    r1 = next(r for r in t1 if r[0] == "1")
+    assert r1[2].startswith("-100 % of Pmax") and r1[3] == "-33 % of Pmax"
+    plant_t = open(os.path.join(tabs, "table_6_plant_data.csv"), encoding="utf-8-sig").read()
+    assert "type D by maximum capacity" in plant_t and "60 MW" in plant_t
+    for mode, sub in (("discharging", ""), ("charging", "Charging")):
+        txt = open(os.path.join(tabs, sub, "draft_text.txt"), encoding="utf-8").read()
+        assert f"in {mode} mode" in txt and "type D N-ESM by its maximum capacity" in txt
+        assert "110 kV" not in txt and "power park module was simulated" not in txt
+        assert "in discharging and in charging mode" in txt
+    assert "(charging)" in __import__("eon_6_sld_export").caption(
+        "EON CH C07 U1.100 P-100 zero", ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV"))
+    names = {c["id"]: c["name"] for c in ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV")}
+    assert names["C07-CH"] == "EON CH C07 U1.100 P-100 zero" and names["C05-CH"].endswith("P0 small")

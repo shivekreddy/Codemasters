@@ -7,6 +7,15 @@
 # elektriciteit Art. 3.19 sub 1-9 (PPM type B, C and D < 300 kV), Art. 3.15
 # sub 9a.
 #
+# Electricity storage module (ESM): NBNL "Electricity Storage Modules
+# compliance verification" v2.0 (ESMCVD). An N-ESM (converter connected) meets
+# the requirements of a PPM (ESMCVD 3.1), so the PPM profiles and case tables
+# below apply; 4.2.8 applies to ESM type B, C and D (ESMCVD Table 1); and the
+# requirements apply in generation AND consumption mode (ESMCVD 4.1), so the
+# cases are also run charging (eon_1). The ESM type follows from the maximum
+# capacity only (type D: Pmax >= 60 MW, ESMCVD 3.1, Figure 1.1); the PGM rule
+# "type D when connected at 110 kV or above" does not apply to an ESM.
+#
 # Sign convention (as in the compliance document): Q/Pmax positive = lagging
 # (inductive, reactive power supplied / exported), negative = leading
 # (capacitive, reactive power absorbed). Voltages in pu of the nominal POC
@@ -35,6 +44,11 @@ uq_profile:
     # sub 3: supplying between 0.90 and 0.95 pu, P may be reduced (current
     # limit) in the area between this line and the profile of sub 1
     supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]
+  # PPM / N-ESM connected at 300 kV or above (Art. 3.30 sub 1, 2, 3)
+  ppm_ge_300kV:
+    supply:   [[0.90, 0.33], [1.00, 0.33], [1.05, 0.00]]   # sub 1a, 1b
+    absorb:   [[0.90, 0.00], [0.95, 0.33], [1.05, 0.33]]   # sub 2a, 2b
+    supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]    # sub 3
 
 # P-Q/Pmax profile below maximum capacity (Art. 3.19 sub 5, 6).
 # Piecewise linear, [P pu, |Q|/Pmax].
@@ -52,7 +66,11 @@ pq_profile:
 p_reduction:
   "1": {min_p: 0.93, basis: "Art. 3.19 sub 7: at high P and Q, P down to 0.93 pu (current limit)"}
   "2": {min_p: null, basis: "Art. 3.19 sub 3: at 0.90-0.95 pu, P reduced as much as technically necessary (current limit)"}
-  "3": {min_p: 0.80, basis: "Art. 3.15 sub 9a: at 0.85-0.90 pu, P down to 0.80 pu (max. 20 min)"}
+  "3": {min_p: 0.80, basis: "Art. 3.15 sub 9a: at 0.85-0.90 pu, P down to 0.80 pu (max. 20 min)",
+        # Art. 3.15 sub 9 applies to a connection below 110 kV only (also for
+        # an ESM: ESMCVD 3.6, "ESM with voltage higher than 1 kV and lower
+        # than 110 kV"); at 110 kV or above the case keeps P at 100 %
+        applies_below_kv: 110}
 
 # ------------------------------------------------------------------------------
 # Case tables ("Additional simulations for PPM and OPPM")
@@ -61,7 +79,7 @@ p_reduction:
 #   footnote: allowed P reduction (see p_reduction), or null
 # ------------------------------------------------------------------------------
 case_tables:
-  ppm_lt_300kV:          # PPM type B, C and type D < 300 kV (13 cases)
+  ppm_lt_300kV:          # PPM / N-ESM, connection below 300 kV (13 cases)
     - {case: 1,  u: 1.00, p: 1.00, q: max_leading,     footnote: "1"}
     - {case: 2,  u: 1.00, p: 1.00, q: max_lagging,     footnote: "1"}
     - {case: 3,  u: 1.00, p: 0.20, q: max_leading,     footnote: null}
@@ -75,7 +93,7 @@ case_tables:
     - {case: 11, u: 0.90, p: 1.00, q: min_0.2_lagging, footnote: "2"}
     - {case: 12, u: 0.90, p: 1.00, q: zero,            footnote: "2"}
     - {case: 13, u: 0.85, p: 1.00, q: none,            footnote: "3"}
-  ppm_ge_300kV:          # PPM type D >= 300 kV (12 cases)
+  ppm_ge_300kV:          # PPM / N-ESM, connection at 300 kV or above (12 cases)
     - {case: 1,  u: 1.00, p: 1.00, q: max_leading,     footnote: "1"}
     - {case: 2,  u: 1.00, p: 1.00, q: max_lagging,     footnote: "1"}
     - {case: 3,  u: 1.00, p: 0.20, q: max_leading,     footnote: null}

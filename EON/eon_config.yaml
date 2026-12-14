@@ -24,8 +24,14 @@ plant:
                              # Pmax search; null = sum of the inverter ratings in the model
   contracted_pmax_mw: null   # contracted / declared Pmax [MW] to compare the result with
   poc_voltage_kv: 110.0      # nominal POC voltage [kV]
-  module:         "ppm"      # ppm | oppm
-  module_type:    "D"        # RfG type B | C | D
+  # Electricity storage module (NBNL ESMCVD 2.0): "esm" = N-ESM, meets the
+  # PPM requirements (ESMCVD 3.1); every case is also run charging.
+  # (ppm | oppm for a power park module)
+  module:         "esm"
+  # ESM type by the maximum capacity ONLY (ESMCVD 3.1, Figure 1.1): type D at
+  # Pmax >= 60 MW. Unlike a PGM, a connection at 110 kV or above does NOT make
+  # an ESM type D. eon_1 checks this against the Pmax of the run.
+  module_type:    "D"
 
 # Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
 #   max_mw: null = plant.installed_mw, else the sum of the inverter ratings
@@ -114,6 +120,11 @@ reactive_power:
   # RfG case table, with case 13 run as 13A (Q = 0) and 13B (Q max lagging)
   reference_case:  true
   split_case_13:   true
+  # ESM: every case and point also in consumption mode (charging, P = -P, same
+  # U, Q requirement and footnotes; ESMCVD 2.0 4.1: the requirements apply in
+  # generation and consumption mode). Pmax = the highest value at which every
+  # case passes in BOTH modes. null = on for module "esm".
+  charging:        null
 
   # Inverter limits: a case fulfils the requirement only when every inverter
   # terminal voltage is within this band and no inverter current exceeds the

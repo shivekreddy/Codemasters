@@ -71,8 +71,46 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
             r["converged"] = str(r.get("converged")).lower() == "true"
             r["p_reduced"] = str(r.get("p_reduced")).lower() == "true"
             r["footnote"] = r.get("footnote") or None
+            r["mode"] = r.get("mode") or ec.mode_of(r)
             rows.append(r)
     return rows, man
+
+
+_P_KEYS = ("p_target", "p_poc_mw", "p_setpoint_mw", "p_final_pu", "p_min_allowed",
+           "unit_smax_p_pu")
+
+
+def mode_rows(rows: list[dict], man: dict, mode: str, mirror: bool = True) -> tuple[list[dict], dict]:
+    """
+    The rows of one mode for the report figures and tables (eon_4, eon_5).
+    Charging rows are given as the discharging layout: id without '-CH' and
+    every active power as |P| (the Q requirement is the same at |P|); each row
+    keeps mode = 'charging' for the captions. mirror=False keeps P negative
+    (report tables). The manifest copy gets
+    'mode' and the limiting case of that mode only.
+    """
+    out = []
+    for r in rows:
+        if r.get("mode", "discharging") != mode:
+            continue
+        r = dict(r)
+        if mode == "charging":
+            r["id"] = r["id"][:-len(ec.CHARGING_SUFFIX)] if r["id"].endswith(ec.CHARGING_SUFFIX) else r["id"]
+            for k in (_P_KEYS if mirror else ()):
+                if r.get(k) is not None:
+                    r[k] = -r[k]
+        out.append(r)
+    m = dict(man, mode=mode)
+    pm = dict(man.get("pmax") or {})
+    lim = str(pm.get("limiting_case") or "")
+    lid = lim.split()[0] if lim else ""
+    if mode == "charging":
+        pm["limiting_case"] = (lim.replace(lid, lid[:-len(ec.CHARGING_SUFFIX)], 1)
+                               if lid.endswith(ec.CHARGING_SUFFIX) else None)
+    elif lid.endswith(ec.CHARGING_SUFFIX):
+        pm["limiting_case"] = None
+    m["pmax"] = pm
+    return out, m
 
 
 def q_requirement(r: dict, pmax: float, rp: dict) -> tuple[str, float | None, float | None]:
@@ -115,7 +153,9 @@ def evaluate(r: dict, man: dict) -> dict:
     p, p_req = r["p_poc_mw"], r["p_target"] * pmax
     if r["footnote"] and r["p_reduced"]:
         pmin = r["p_min_allowed"]
-        checks["P"] = pmin is None or p >= pmin * pmax - ptol
+        # |P| (charging: P and the floor are negative); never above the case P
+        checks["P"] = ((pmin is None or abs(p) >= abs(pmin) * pmax - ptol)
+                       and abs(p) <= abs(p_req) + ptol)
         flags.append(f"P reduced to {p / pmax * 100:.1f} % Pmax, allowed by footnote "
                      f"{r['footnote']}" + (f" (down to {pmin * 100:.0f} %)" if pmin else ""))
     else:
@@ -267,6 +307,7 @@ def pmax_text(man: dict) -> str:
         lim = pm.get("limiting_case")
         tol, ff = pm.get("tol_mw"), pm.get("first_fail_mw")
         txt = (f"Pmax {p:.3f} MW DETERMINED: the highest Pmax at which every RfG case passes"
+               + (" (discharging and charging)" if man.get("charging") else "")
                + (f" (search step {tol:.4g} MW)" if tol else "")
                + (f"; bracket: last pass {pm.get('last_pass_mw', p):.3f} MW, first fail {ff:.3f} MW"
                   if ff is not None else "")
@@ -350,6 +391,14 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
             ("Run", man.get("run_tag")), ("Created", man.get("created")),
             ("Pmax", pmax_text(man)), ("POC", f"{man['plant'].get('poc_voltage_kv')} kV"),
             ("Case table", man["case_table"]),
+            ("Module", (f"ESM (N-ESM, PPM requirements; ESMCVD 2.0 3.1), type "
+                        f"{(man.get('pmax') or {}).get('esm_type') or man['plant'].get('module_type')} "
+                        "by Pmax (type D: Pmax >= 60 MW; the connection voltage does not set the "
+                        "ESM type)") if str(man["plant"].get("module")).lower() == "esm"
+             else man["plant"].get("module")),
+            ("Modes", "discharging and charging (P = -P, same U, Q requirement and footnote; "
+                      "ESMCVD 2.0 4.1: generation and consumption mode); ids ending -CH are "
+                      "charging" if man.get("charging") else "discharging only"),
             ("Q sign", "positive = lagging (supply / export), negative = leading (absorb)"),
             ("Q tolerance", f"{rp.get('q_tol_mvar', 0.01):g} Mvar, one-sided (solver accuracy): "
                             "max lagging Q >= Qreq - tol, max leading Q <= -Qreq + tol, "
@@ -396,7 +445,7 @@ def run(folder: str, out: str | None = None) -> int:
     write_excel(rows, man, out)
     for r in [r for r in rows if r["group"] in ("rfg", "six")]:
         e = evaluate(r, man)
-        _say(f"   {r['id']:4s} {e['result']:5s} " + " | ".join(e["flags"]))
+        _say(f"   {r['id']:7s} {e['result']:5s} " + " | ".join(e["flags"]))
     _say(pmax_text(man))
     _say(f"\nWritten: {out}")
     return 0
