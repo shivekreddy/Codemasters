@@ -77,8 +77,10 @@ def test_rfg_cases_reference_and_case_13_split():
     cases = ec.case_list(cfg(), REQ, "ppm_lt_300kV")
     rfg = [c for c in cases if c["group"] == "rfg"]
     t = {c["id"]: c for c in rfg}
-    assert [c["id"] for c in rfg] == ["N"] + [f"C{k:02d}" for k in range(1, 13)] + ["C13A", "C13B"]
-    assert t["N"]["u"] == 1.0 and t["N"]["p"] == 1.0 and t["N"]["q_mode"] == "zero"
+    assert [c["id"] for c in rfg] == [f"C{k:02d}" for k in range(0, 13)] + ["C13A", "C13B"]
+    assert t["C00"]["u"] == 1.0 and t["C00"]["p"] == 1.0 and t["C00"]["q_mode"] == "zero"
+    assert ec.is_reference(t["C00"]) and ec.is_reference({"id": "N"})
+    assert all(c["mode"] == "discharging" for c in cases)
     assert t["C01"]["q_target"] == pytest.approx(-0.33) and t["C01"]["p_min"] == 0.93
     assert t["C02"]["q_target"] == pytest.approx(0.33)
     assert t["C06"]["u"] == 1.10 and t["C06"]["q_target"] == pytest.approx(-0.33)
@@ -230,7 +232,6 @@ def test_max_p_search_within_footnote_1():
 
 
 def test_max_p_search_reduces_p(monkeypatch):
-    global SMAX
     monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
     ns, app = load_eon1(), FakePF()
     pl = plant(ns, app)
@@ -299,7 +300,8 @@ def test_check_all_pass_with_sufficient_rating(tmp_path):
     assert e2.run(str(tmp_path), out) == 0
     import openpyxl
     wb = openpyxl.load_workbook(out)
-    assert wb.sheetnames[0] == "Summary" and "RfG cases" in wb.sheetnames
+    assert wb.sheetnames[0] == "Summary" and "Cases discharging" in wb.sheetnames
+    assert "Points discharging" in wb.sheetnames and "Cases charging" not in wb.sheetnames
     import eon_4_capability_figures as e4
     figs = os.path.join(str(tmp_path), "Report figures")
     assert e4.run(str(tmp_path), figs) == 0
@@ -587,8 +589,12 @@ def test_element_loading_csv(tmp_path):
     import eon_3_element_loading as e3
     assert sorted(["PV 10", "PV 2"], key=e3.natural) == ["PV 2", "PV 10"]
     cases = [{"id": "C07", "name": "EON C07", "u": 1.1, "p": 1.0, "q_mode": "zero"}]
-    assert e3.case_title("EON C07", cases) == "Case 7: U 1.10 pu, P 100 % Pmax, Q 0"
-    assert e3.case_short("EON C07", cases) == "7"
+    assert e3.case_title("EON C07", cases) == "Case 07: U 1.10 pu, P 100 % Pmax, Q 0"
+    assert e3.case_short("EON C07", cases) == "07"
+    ch = [{"id": "C07-CH", "name": "EON CH C07", "mode": "charging", "u": 1.1, "p": -1.0,
+           "q_mode": "zero"}]
+    assert e3.case_short("EON CH C07", ch) == "07 ch"
+    assert e3.case_title("EON CH C07", ch) == "Case 07: U 1.10 pu, P -100 % Pmax, Q 0, charging"
     res = [{"short": "7", "converged": True,
             "groups": [("Transformers", [("TR1", "150/33 kV", 95.04)]),
                        ("Generating units", [("PV 10", "SUN", 101.0), ("PV 2", "SUN", 85.0)])]},
@@ -679,39 +685,53 @@ def test_report_tables(tmp_path):
     ld = os.path.join(folder, "load.csv")
     with open(ld, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["Group", "Element", "Type", "1", "2", "Max"])
-        w.writerow(["Transformers", "TS10", "33/0.8/0.8", "104.1", "99.0", "104.1"])
-        w.writerow(["Transformers", "TS3", "33/0.8/0.8", "95.0", "", "95.0"])
+        w.writerow(["Group", "Element", "Type", "01", "02", "P1", "Max"])
+        w.writerow(["Transformers", "TS10", "33/0.8/0.8", "104.1", "99.0", "50.0", "104.1"])
+        w.writerow(["Transformers", "TS3", "33/0.8/0.8", "95.0", "", "", "95.0"])
+        w.writerow(["Transformers", "TR HV", "110/33 kV", "90.0", "91.0", "", "91.0"])
+        w.writerow(["Lines and cables", "MV1", "N2XS 240", "60.0", "61.0", "", "61.0"])
     out = os.path.join(folder, "Report tables")
     assert e5.run(folder, out, ld) == 0
 
     def tab(name):
         with open(os.path.join(out, name), encoding="utf-8-sig") as f:
             return list(csv.reader(f))
-    t1 = {r[0]: r for r in tab("table_1_scenarios.csv")}
-    assert t1["1"][2] == "100 % of Pmax¹⁾" and t1["1"][3] == "-33 % of Pmax"
-    assert t1["5"][3] == "-10 % to +10 % of Pmax" and t1["N"][3] == "0 % of Pmax"
-    t2 = {r[0]: r for r in tab("table_2_targets.csv")}
-    assert t2["2"][2] == f"{PMAX:.2f}¹⁾" and t2["2"][3] == f"{0.33 * PMAX:+.2f}"
-    t3 = {r[0]: r for r in tab("table_3_results_poc.csv")}
-    assert t3["7"][4] == "121.00" and t3["7"][7] == "Yes"
-    t4 = tab("table_4_results_inverters.csv")
-    assert t4[0][3] == "Max. voltage [V]"
-    r7 = next(r for r in t4 if r[0] == "7")
-    assert float(r7[3]) == pytest.approx(float(r7[7]) * 800, abs=1)
-    t5 = tab("table_5_taps.csv")
-    assert [r[0] for r in t5[1:]] == ["TR HV", "TS1", "TS10"]
-    t6 = {r[0]: r[1] for r in tab("table_6_plant_data.csv")}
-    assert t6["Inverters"].startswith("203 x SG350HX, 352 kVA, 800 V, 254.0 A")
-    assert t6["Transformers, three-winding"] == "11 x 33/0.8/0.8, 6.3 MVA, 33/0.8/0.8 kV"
-    assert "average 182 m" in t6["Cables / lines, LV"]
+    t1 = tab("table_1_cases.csv")
+    c1 = {r[0]: r for r in t1}
+    assert c1["01"][1] == "1.00 pu (110.0 kV)"
+    assert c1["01"][2] == f"100 % of Pmax¹⁾ ({PMAX:.1f} MW)"
+    assert c1["01"][3] == f"-33 % of Pmax ({-0.33 * PMAX:+.2f} Mvar)"
+    assert c1["05"][3].startswith("-10 % to +10 % of Pmax") and c1["00"][4] == "Reference case"
+    assert "page 72" in " ".join(r[0] for r in t1)
+    assert c1["2"][2].startswith("10-20 % of Pmax") or c1["2"][2].startswith("10-20")
+    t2 = {r[0]: r for r in tab("table_2_results_poc_discharging.csv")}
+    assert t2["07"][4] == "121.0" and t2["07"][7] == "Yes"
+    assert t2["01"][2] == f"{0.93 * PMAX:.1f}-{PMAX:.1f}¹⁾"                 # range down to the floor
+    assert t2["09"][2] == f"{PMAX:.1f}²⁾"                                    # no floor, not reduced
+    t3 = tab("table_3_results_converters_discharging.csv")
+    assert t3[0][:4] == ["Case", "Max. voltage [pu]", "Min. voltage [pu]", "Max. current [A]"]
+    r7 = next(r for r in t3 if r[0] == "07")
+    assert float(r7[6]) == pytest.approx(float(next(
+        x for x in e2.load_run(folder)[0] if x["id"] == "C07")["unit_smax_pu"]) * 0.352, abs=0.01)
+    t4 = tab("table_4_taps.csv")
+    assert [r[0] for r in t4[1:]] == ["TR HV", "TS1", "TS10"] and t4[0][1] == "00"
+    t5 = {r[0]: r[1] for r in tab("table_5_plant_data.csv")}
+    assert t5["Inverters"].startswith("203 x SG350HX, 352 kVA, 800 V, 254.0 A")
+    assert t5["Transformers, three-winding"] == "11 x 33/0.8/0.8, 6.3 MVA, 33/0.8/0.8 kV"
+    assert "average 182 m" in t5["Cables / lines, LV"] and t5["Module"].endswith("PPM")
+    t6 = tab("table_6_loading_transformers_discharging.csv")
+    assert t6[0] == ["Case", "33/0.8/0.8", "110/33 kV"]
+    assert t6[1] == ["01", "104.1", "90.0"] and len(t6) == 3            # points not in it
+    t7 = tab("table_7_loading_cables_discharging.csv")
+    assert t7[0] == ["Case", "N2XS 240"] and t7[2] == ["02", "61.0"]
+    assert not os.path.isfile(os.path.join(out, "table_2_results_poc_charging.csv"))
     txt = open(os.path.join(out, "draft_text.txt"), encoding="utf-8").read()
-    assert "All 14 cases fulfil the requirement" in txt
-    assert "TS10 (104.1 % in case 1)" in txt and "TS3" not in txt
+    assert "is compliant with the requirements for reactive power capability" in txt
+    assert "TS10 (104.1 % in case 01)" in txt and "TS3" not in txt
     assert "tap changer of TR HV" in txt and "2 transformer(s) at tap position 1" in txt
     assert chr(0x2014) not in txt and chr(0x2013) not in txt
     notes = open(os.path.join(out, "notes.txt"), encoding="utf-8").read()
-    assert "(680-880 V of 800 V)" in notes
+    assert "(680-880 V of 800 V)" in notes and "laying conditions" in notes
 
 
 def test_inverter_base_mixed_ratings_gives_pu_only():
@@ -726,7 +746,7 @@ def test_inverter_figures(tmp_path):
     folder = report_run(tmp_path)
     out = os.path.join(folder, "figs")
     assert e4.run(folder, out) == 0
-    for f in ("fig_inverter_limits.png", "fig_inverter_pq.png"):
+    for f in ("fig_inverter_current.png", "fig_inverter_voltage.png", "fig_inverter_pq.png"):
         assert os.path.isfile(os.path.join(out, f)), f
     cap = open(os.path.join(out, "captions.txt"), encoding="utf-8").read()
     assert "fig_inverter_pq.png: Operating point" in cap and "datasheet curve not given" in cap
@@ -769,12 +789,15 @@ def test_taps_and_model_summary_read_from_model():
 def test_sld_names_and_captions():
     import eon_6_sld_export as e6
     cases = [{"id": "C07", "name": "EON C07 U1.100 P100 zero", "u": 1.1, "p": 1.0, "q_mode": "zero"},
-             {"id": "N", "name": "EON N", "u": 1.0, "p": 1.0, "q_mode": "zero"}]
+             {"id": "C00", "name": "EON C00", "u": 1.0, "p": 1.0, "q_mode": "zero"},
+             {"id": "C07-CH", "name": "EON CH C07", "mode": "charging", "u": 1.1, "p": -1.0,
+              "q_mode": "zero"}]
     assert e6.file_id("EON C07 U1.100 P100 zero", cases) == "C07"
     assert e6.file_id("My case 1/2", cases) == "My_case_1_2"
     assert e6.caption("EON C07 U1.100 P100 zero", cases) == (
-        "Single line diagram with load flow results, case 7: U 1.10 pu, P 100 % Pmax, Q 0.")
-    assert "reference case N" in e6.caption("EON N", cases)
+        "Single line diagram with load flow results, case 07: U 1.10 pu, P 100 % Pmax, Q 0.")
+    assert "reference case 00" in e6.caption("EON C00", cases)
+    assert e6.caption("EON CH C07", cases).endswith("P -100 % Pmax, Q 0, charging.")
 
 
 def test_draft_text_pmax_and_p_reduction(tmp_path):
@@ -786,10 +809,13 @@ def test_draft_text_pmax_and_p_reduction(tmp_path):
         if r["id"] == "C02":
             r.update(p_reduced=True, p_poc_mw=0.93 * PMAX)
     txt = e5.draft_text(rows, man)
-    assert "Pmax is the highest value at which every case passes (search step 0.05 MW)." in txt
+    assert ("Pmax is the highest value at which every case passes in discharging "
+            "(search step 0.05 MW).") in txt
     assert "Just above it case 7 fails (Umax)." in txt
     assert "contracted Pmax of 200.00 MW is NOT met" in txt
-    assert "case 2 to 93.0 % of Pmax (footnote 1: Art. 3.19 sub 7" in txt
+    assert "case 2 to 93.0 % of Pmax (footnote 1: Art. 3.17 sub 7" in txt
+    assert "Systeemcode elektriciteit" in txt and "for a calculated Pmax of 190 MW" in txt
+    assert txt.rstrip().endswith("prescribed in the Dutch grid code for Type D PPM.")
 
 
 def test_pmax_search_scan_finds_higher_pass_when_not_monotonic(monkeypatch):
@@ -898,3 +924,140 @@ def test_inverter_line_in_pq_overview_only(tmp_path):
         plt.close("all")
     uq, pq = e4.overview_captions(man, True, True)
     assert "Red line" not in uq and "Red line" in pq
+
+
+# ==============================================================================
+# ESM: charging, Points 1-6, case 13 as one case, footnote at 0.95 pu
+# ==============================================================================
+
+def esm_cfg(**rp):
+    c = cfg(split_case_13=False, six_point_p=[0.10, 0.30, None], **rp)
+    c["plant"]["module"] = "esm"
+    return c
+
+
+def test_esm_case_list_charging_points_and_case_13():
+    cases = ec.case_list(esm_cfg(sweeps=False), REQ, "ppm_lt_300kV")
+    ids = [c["id"] for c in cases]
+    disc = [c for c in cases if c["mode"] == "discharging"]
+    ch = [c for c in cases if c["mode"] == "charging"]
+    assert len(disc) == len(ch) == 14 + 4
+    assert "C13" in ids and "C13A" not in ids and "P5" not in ids
+    assert [c["id"] for c in disc if c["group"] == "six"] == ["P1", "P2", "P3", "P4"]
+    t = {c["id"]: c for c in cases}
+    assert t["C01-CH"]["p"] == -1.0 and t["C01-CH"]["q_target"] == pytest.approx(-0.33)
+    assert t["C01-CH"]["p_min"] == 0.93 and t["C01-CH"]["footnote"] == "1"
+    assert t["P2-CH"]["p"] == -0.10 and t["P2-CH"]["q_target"] == pytest.approx(0.165)
+    assert t["C05-CH"]["p"] == 0.0 and "P-0" not in t["C05-CH"]["name"]
+    assert t["C13"]["p_min"] == 0.80 and t["C13"]["q_target"] == 0.0
+    assert len({c["name"] for c in cases}) == len(cases)            # study case names unique
+    assert ec.points_covered(esm_cfg()) == {"P5": "C01", "P6": "C02"}
+    assert ec.charging_on(esm_cfg()) and not ec.charging_on(cfg())
+    assert ec.charging_on(cfg(charging=True)) and not ec.charging_on(esm_cfg(charging=False))
+    # footnote 1 at 0.95 pu, as the Calypso report
+    t = {c["id"]: c for c in ec.case_list(esm_cfg(footnote_095="1"), REQ, "ppm_lt_300kV")}
+    assert t["C09"]["footnote"] == "1" and t["C09"]["p_min"] == 0.93
+    assert t["C10-CH"]["footnote"] == "1" and t["C11"]["footnote"] == "2"
+    assert ec.article(REQ, "reduced_p") == "Art. 3.17 sub 7"
+
+
+def test_charging_case_reduces_p_magnitude(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.run_point({"u": 1.0, "q_target": 0.0}, 0.5)             # orientation from discharging
+    case = {c["id"]: c for c in ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV")}["C02-CH"]
+    r = pl.run_case(case)
+    p_true = math.sqrt((1.03 * PMAX) ** 2 - (0.33 * PMAX - 0.01) ** 2) / PMAX
+    assert r["p_reduced"] and -p_true - 1e-9 <= r["p_final_pu"] <= -0.93
+    assert r["p_poc_mw"] == pytest.approx(r["p_final_pu"] * PMAX, abs=0.01)
+    assert r["q_poc_mvar"] >= 0.33 * PMAX - 0.01
+    row = ns["row_for"](case, r)
+    assert row["mode"] == "charging"
+
+
+def test_check_controls_charging_needs_negative_p():
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    lines = []
+    pl.check_controls(PMAX, lines.append, charging=True)
+    assert any("charging" in ln for ln in lines)
+    solve = app.ldf.Execute
+
+    def no_negative():
+        app.pfc.psetp = max(app.pfc.psetp, 0.0)               # units refuse negative P
+        return solve()
+    app.ldf.Execute = no_negative
+    with pytest.raises(RuntimeError, match="negative"):
+        pl.check_controls(PMAX, lambda s: None, charging=True)
+
+
+def esm_run(tmp_path):
+    """Every ESM case run on the fake plant (discharging and charging)."""
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    c = esm_cfg(sweeps=False)
+    cases = ec.case_list(c, REQ, "ppm_lt_300kV")
+    rows = []
+    for k, case in enumerate(cases):
+        r = pl.run_case(case)
+        p, q = r["p_poc_mw"] / SMAX, r["q_poc_mvar"] / SMAX
+        r.update(unit_smax_p_pu=p, unit_smax_q_pu=q, unit_smax_pu=math.hypot(p, q),
+                 unit_imax_pu=math.hypot(p, q), taps=json.dumps({"TR HV": k % 3}))
+        rows.append(ns["row_for"](case, r))
+    write_run(str(tmp_path), rows, cases)
+    mp = os.path.join(str(tmp_path), "eon_manifest.json")
+    man = json.load(open(mp))
+    man.update(model=MODEL, charging=True, points_covered=ec.points_covered(c))
+    man["plant"].update(module="esm", module_type="D")
+    json.dump(man, open(mp, "w"))
+    return str(tmp_path)
+
+
+def test_esm_check_figures_and_tables(tmp_path):
+    import openpyxl
+    import eon_4_capability_figures as e4
+    import eon_5_report_tables as e5
+    folder = esm_run(tmp_path)
+    rows, man = e2.load_run(folder)
+    res = {r["id"]: e2.evaluate(r, man)["result"] for r in rows}
+    assert res["C02-CH"] == "PASS" and res["C07-CH"] == "PASS" and res["P1-CH"] == "PASS"
+    out = os.path.join(folder, "x.xlsx")
+    assert e2.run(folder, out) == 0
+    names = openpyxl.load_workbook(out).sheetnames
+    assert {"Cases discharging", "Cases charging", "Points discharging", "Points charging"} <= set(names)
+    figs = os.path.join(folder, "figs")
+    assert e4.run(folder, figs) == 0
+    for f in ("fig_uq_overview.png", "fig_pq_overview_charging.png", "fig_uq_overview_charging.png",
+              "fig_inverter_current_charging.png", "fig_inverter_voltage_charging.png",
+              "fig_inverter_pq_charging.png", "case_C03-CH.png", "case_P1.png"):
+        assert os.path.isfile(os.path.join(figs, f)), f
+    cap = open(os.path.join(figs, "captions.txt"), encoding="utf-8").read()
+    assert "case_C07-CH.png: Case 7: U 1.10 pu, P -100 %, Q 0. Fulfilled" in cap
+    assert "case_P1.png: Point 1:" in cap
+    assert "fig_pq_overview_charging.png:" in cap and "requirement applies in discharging" in cap
+    assert "Art. 3.19" not in cap and "Art. 3.17 sub 7" in cap
+    tabs = os.path.join(folder, "tables")
+    assert e5.run(folder, tabs) == 0
+
+    def tab(name):
+        with open(os.path.join(tabs, name), encoding="utf-8-sig") as f:
+            return list(csv.reader(f))
+    t2 = tab("table_2_results_poc_charging.csv")
+    r1 = next(r for r in t2 if r[0] == "01")
+    assert r1[2] == f"{-0.93 * PMAX:.1f} to {-PMAX:.1f}¹⁾" and float(r1[5]) < 0
+    assert ["5", "Covered by case 1"] == t2[-2][:2] and ["6", "Covered by case 2"] == t2[-1][:2]
+    pts = [r for r in t2 if r[0] in ("1", "2", "3", "4")]
+    assert len(pts) == 4 and pts[0][2] == f"{-0.10 * PMAX:.1f} to {-0.20 * PMAX:.1f}"
+    t1 = {r[0]: r for r in tab("table_1_cases.csv")}
+    assert t1["13"][3] == "No requirement" and "covered by case 01" in t1["5"][4]
+    t4 = tab("table_4_taps.csv")
+    assert "07 ch" in t4[0] and "P1" in t4[0]
+    notes = open(os.path.join(tabs, "notes.txt"), encoding="utf-8").read()
+    assert "specified for discharging only" in notes
+    txt = open(os.path.join(tabs, "draft_text.txt"), encoding="utf-8").read()
+    assert "Type D electricity storage module" in txt and "in discharging and in charging mode" in txt
+    assert "Charging: all 17 cases and points fulfil the requirement." in txt
+    assert txt.rstrip().endswith("prescribed in the Dutch grid code for Type D ESM.")
+    for t in (txt, notes, cap):
+        assert chr(0x2014) not in t and chr(0x2013) not in t

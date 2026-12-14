@@ -5,16 +5,18 @@ Reads one run of eon_1_reactive_power_cases.py (eon_cases.csv +
 eon_manifest.json) and writes freq-style results:
 
     <paths.root>\\EON Results\\<EON run>\\eon_reactive_power.xlsx
-        Summary      every RfG case and six-point case, PASS / FAIL (fails red)
-        RfG cases    the case table of the grid code with the simulated values
-        Six-point    the six-point procedure
+        Summary      every case and P-Q profile point, PASS / FAIL (fails red)
+        Cases <mode> the case table of the grid code with the simulated values,
+                     per mode (discharging; charging for an ESM)
+        Points <mode>  Points 1-6 of the P-Q profile (page 72), per mode
         Sweeps       capability sweeps (information)
         info         basis, tolerances, assumptions
 Report figures: eon_4_capability_figures.py. Report tables: eon_5_report_tables.py.
 
-Requirements: NBNL RfG compliance verification v2.0, 4.2.8; Netcode
-elektriciteit Art. 3.19 sub 1-9, Art. 3.15 sub 9a (in the requirements file
-copied into the manifest). Tolerances: eon_config.yaml, reactive_power.
+Requirements: NBNL PGMCVD 2.0 (ESMCVD 2.0 for an ESM), 4.2.8; Systeemcode
+elektriciteit Art. 3.17, Art. 3.13 sub 9a (in the requirements file copied
+into the manifest). Charging cases are evaluated as the discharging ones with
+|P|. Tolerances: eon_config.yaml, reactive_power.
 
 Usage from PowerFactory: point a ComPython object at this script (no
 settings). Command line:
@@ -71,6 +73,7 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
             r["converged"] = str(r.get("converged")).lower() == "true"
             r["p_reduced"] = str(r.get("p_reduced")).lower() == "true"
             r["footnote"] = r.get("footnote") or None
+            r["mode"] = ec.mode_of(r)
             rows.append(r)
     return rows, man
 
@@ -115,7 +118,7 @@ def evaluate(r: dict, man: dict) -> dict:
     p, p_req = r["p_poc_mw"], r["p_target"] * pmax
     if r["footnote"] and r["p_reduced"]:
         pmin = r["p_min_allowed"]
-        checks["P"] = pmin is None or p >= pmin * pmax - ptol
+        checks["P"] = pmin is None or abs(p) >= pmin * pmax - ptol     # charging: |P|
         flags.append(f"P reduced to {p / pmax * 100:.1f} % Pmax, allowed by footnote "
                      f"{r['footnote']}" + (f" (down to {pmin * 100:.0f} %)" if pmin else ""))
     else:
@@ -311,19 +314,25 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
            [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 30, 13, 48, 70])
     ws.freeze_panes = "B6"
 
-    ws = wb.create_sheet("RfG cases")
-    head, body, fails = case_rows(rfg, ev_rfg, pmax, man)
-    nxt = _table(ws, 1, f"Reactive power capability simulations, {man['case_table']} "
-                        f"(NBNL 4.2.8)", head, body, fails,
-                 [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 30, 13, 48, 70])
     notes = [f"{k}) {v.get('basis')}" for k, v in man["requirements"].get("p_reduction", {}).items()]
-    for i, n in enumerate(notes):
-        ws.cell(nxt + i, 1, n)
-
-    ws = wb.create_sheet("Six-point")
-    head, body, fails = case_rows(six, ev_six, pmax, man)
-    _table(ws, 1, "Six-point procedure (low / medium / high P, maximum leading / lagging)",
-           head, body, fails, [7, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 30, 13, 48, 70])
+    modes = [m for m in ("discharging", "charging") if any(r["mode"] == m for r in allr)]
+    for m in modes:
+        sel = [(r, e) for r, e in zip(rfg, ev_rfg) if r["mode"] == m]
+        ws = wb.create_sheet(f"Cases {m}")
+        head, body, fails = case_rows([r for r, _ in sel], [e for _, e in sel], pmax, man)
+        nxt = _table(ws, 1, f"Reactive power capability simulations, {m}, {man['case_table']} "
+                            f"(NBNL PGMCVD 2.0, page 82)", head, body, fails,
+                     [9, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 30, 13, 48, 70])
+        for i, n in enumerate(notes):
+            ws.cell(nxt + i, 1, n)
+        sel = [(r, e) for r, e in zip(six, ev_six) if r["mode"] == m]
+        if sel:
+            ws = wb.create_sheet(f"Points {m}")
+            head, body, fails = case_rows([r for r, _ in sel], [e for _, e in sel], pmax, man)
+            nxt = _table(ws, 1, f"Points 1-6 of the P-Q profile, {m} (NBNL PGMCVD 2.0, page 72)",
+                         head, body, fails, [9, 10, 11, 10, 10, 10, 11, 10, 10, 10, 10, 10, 30, 13, 48, 70])
+            for i, (pt, c) in enumerate(sorted((man.get("points_covered") or {}).items())):
+                ws.cell(nxt + i, 1, f"Point {pt[1:]}: covered by case {c[1:].lstrip('0')}")
 
     ws = wb.create_sheet("Sweeps")
     body = [[r["id"], _r(r.get("u_target"), 3), _r(r.get("p_target"), 2), r["q_mode"],
@@ -350,6 +359,11 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
             ("Run", man.get("run_tag")), ("Created", man.get("created")),
             ("Pmax", pmax_text(man)), ("POC", f"{man['plant'].get('poc_voltage_kv')} kV"),
             ("Case table", man["case_table"]),
+            ("Operating modes", "discharging and charging (the requirement applies in "
+                                "discharging; charging shows operation in both directions)"
+                                if any(r["mode"] == "charging" for r in rows) else "discharging"),
+            ("Footnotes", "; ".join(f"{k}) {v.get('basis')}" for k, v in
+                                    man["requirements"].get("p_reduction", {}).items())),
             ("Q sign", "positive = lagging (supply / export), negative = leading (absorb)"),
             ("Q tolerance", f"{rp.get('q_tol_mvar', 0.01):g} Mvar, one-sided (solver accuracy): "
                             "max lagging Q >= Qreq - tol, max leading Q <= -Qreq + tol, "
@@ -376,7 +390,8 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
                                   "(Umax, Umin, Imax, Smax) and its margin in pu; where the "
                                   "footnote allowed a P reduction, the P reached instead (the "
                                   "case then runs at its limit by design)"),
-            ("P reduction", "only in cases with a footnote; highest P that meets Q without overloading a unit"),
+            ("P reduction", "only in cases with a footnote, and only as far as needed: the highest "
+                            "|P| that meets Q without overloading a unit"),
             ("POC bus1 orientation", man.get("poc_bus1_orientation"))]
     for i, (k, v) in enumerate(info, 1):
         ws.cell(i, 1, k).font = Font(bold=True)
@@ -396,7 +411,7 @@ def run(folder: str, out: str | None = None) -> int:
     write_excel(rows, man, out)
     for r in [r for r in rows if r["group"] in ("rfg", "six")]:
         e = evaluate(r, man)
-        _say(f"   {r['id']:4s} {e['result']:5s} " + " | ".join(e["flags"]))
+        _say(f"   {r['id']:7s} {e['result']:5s} " + " | ".join(e["flags"]))
     _say(pmax_text(man))
     _say(f"\nWritten: {out}")
     return 0

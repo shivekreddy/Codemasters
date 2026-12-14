@@ -54,13 +54,15 @@ def caption(sc_name, cases):
     c = case_of(sc_name, cases)
     if c is None:
         return f"Single line diagram with load flow results, study case {sc_name}."
-    if c["id"] == "N":
-        what = "reference case N: U 1.00 pu, P 100 % Pmax, Q 0"
+    mode = ", charging" if ec.mode_of(c) == "charging" else ""
+    cid = str(c["id"]).split(ec.CHARGING_SUFFIX)[0]
+    if ec.is_reference(c):
+        what = f"reference case 00: U 1.00 pu, P {c['p'] * 100:.0f} % Pmax, Q 0"
     else:
-        cid = c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
-        what = (f"case {cid}: U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
-                f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
-    return f"Single line diagram with load flow results, {what}."
+        what = (f"point {cid[1:]}" if cid.startswith("P") else f"case {cid[1:]}")
+        what += (f": U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
+                 f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
+    return f"Single line diagram with load flow results, {what}{mode}."
 
 
 # ==============================================================================

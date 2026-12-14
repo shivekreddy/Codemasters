@@ -24,7 +24,8 @@ plant:
                              # Pmax search; null = sum of the inverter ratings in the model
   contracted_pmax_mw: null   # contracted / declared Pmax [MW] to compare the result with
   poc_voltage_kv: 110.0      # nominal POC voltage [kV]
-  module:         "ppm"      # ppm | oppm
+  module:         "ppm"      # ppm | oppm | esm (electricity storage module: PPM case
+                             # table and profiles, charging cases on by default)
   module_type:    "D"        # RfG type B | C | D
 
 # Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
@@ -110,14 +111,31 @@ report:
 # REACTIVE POWER CAPABILITY STUDY SETTINGS
 # ------------------------------------------------------------------------------
 reactive_power:
-  # Cases (as the DNV memos): reference case N (U 1.0, P 100 %, Q 0) and the
-  # RfG case table, with case 13 run as 13A (Q = 0) and 13B (Q max lagging)
+  # Cases (as the accepted Calypso ESM report): reference case 00 (U 1.0,
+  # P 100 %, Q 0) and the RfG case table 01-13 (NBNL PGMCVD 2.0 page 82).
+  # Case 13 (0.85 pu, no Q requirement) is one case at Q = 0; split_case_13:
+  # true runs it twice as before (13A Q = 0, 13B Q max lagging).
   reference_case:  true
-  split_case_13:   true
+  split_case_13:   false
+
+  # Charging (ESM): every case and point also in charging (P negative, the
+  # same Q requirement and footnotes). The requirement is for discharging:
+  # Pmax is searched on the discharging cases only. null = on when
+  # plant.module is esm. The generating units must accept a negative P
+  # setpoint (eon_1 checks this before the cases).
+  charging:        null
+
+  # Footnote of the cases at 0.95 pu (9 and 10): null = as the case table
+  # (footnote 2, Art. 3.17 sub 3: P reduced as much as technically
+  # necessary); "1" = footnote 1 (0.93 Pmax floor), as the Calypso report.
+  # With "1" a case at 0.95 pu that needs P below 0.93 Pmax fails, so Pmax
+  # can come out lower.
+  footnote_095:    null
 
   # Inverter limits: a case fulfils the requirement only when every inverter
   # terminal voltage is within this band and no inverter current exceeds the
-  # limit (datasheet, e.g. SUN2000-115KTL: 0.85-1.10 pu). These usually set Pmax.
+  # limit (datasheet, e.g. SUN2000-115KTL: 0.85-1.10 pu; SMA SCS 4600 UP-S:
+  # 0.80-1.20 pu = 552-828 V, 3850 A). These usually set Pmax.
   inverter_u_range_pu: [0.85, 1.10]
   inverter_imax_pu:    1.0          # current [pu of rating] (= unit loading / 100)
   inverter_smax_pu:    1.0          # apparent power [pu of the rating in the model, sgn x ngnum]
@@ -138,10 +156,13 @@ reactive_power:
   # the inverter terminals, after the LV cable, were at 1.11 pu).
   inverter_u_busbars: null
 
-  # Six-point procedure (NBNL 4.2.8): P of the low / medium / high points
-  # [pu of Pmax] = the operating points of the site test (10-20 %, 30-50 %, > 60 %)
-  six_point:    false
-  six_point_p:  [0.15, 0.40, 0.80]
+  # Points 1-6 of the P-Q profile (NBNL PGMCVD 2.0 page 72): P of the low /
+  # medium / high points [pu of Pmax] (10-20 %, 30-50 %, > 60 %), maximum
+  # leading and lagging. As Calypso: Points 1-4 at the lower bound, Points 5
+  # and 6 covered by cases 1 and 2 (null = not run, "covered by case 1 / 2"
+  # in the tables). Use the operating points of the site test if known.
+  six_point:    true
+  six_point_p:  [0.10, 0.30, null]
   six_point_u:  1.00
 
   # Capability for the report figures (eon_4): the highest Q per direction with

@@ -94,16 +94,18 @@ def uq_key(table: str) -> str:
 
 
 def pq_key(cfg_module: str) -> str:
+    """Profile of the module: an ESM uses the PPM profiles (as the Calypso report)."""
     return "oppm" if cfg_module == "oppm" else "ppm"
 
 
 def q_required(req: dict, table: str, module: str, u: float, p: float, direction: str) -> float:
     """
     Required |Q|/Pmax for maximum lagging ("supply") or leading ("absorb") at
-    POC voltage u [pu] and active power p [pu]: the smaller of the U-Q/Pmax
-    profile (Art. 3.19 sub 1, 2; applies at maximum capacity) and the
-    P-Q/Pmax profile (sub 5, 6), capped at the module's maximum Q/Pmax.
+    POC voltage u [pu] and active power p [pu] (|p| for charging): the smaller
+    of the U-Q/Pmax profile (Art. 3.17 sub 1, 2; applies at maximum capacity)
+    and the P-Q/Pmax profile (sub 5, 6), capped at the module's maximum Q/Pmax.
     """
+    p = abs(p)
     uq = req.get("uq_profile", {}).get(uq_key(table))
     if uq is None:
         raise RuntimeError(f"No U-Q/Pmax profile for case table '{table}' in the "
@@ -113,25 +115,85 @@ def q_required(req: dict, table: str, module: str, u: float, p: float, direction
     return min(interp(uq[direction], u), interp(pq[direction], p), abs(qmax))
 
 
+# ------------------------------------------------------------------------------
+# Case ids, modes and article labels (also for runs made by older versions)
+# ------------------------------------------------------------------------------
+CHARGING_SUFFIX = "-CH"
+_ARTICLES = {"requirement": "Art. 3.17", "uq_profile": "Art. 3.17 sub 1, 2",
+             "pq_profile": "Art. 3.17 sub 5, 6", "reduced_p": "Art. 3.17 sub 7",
+             "low_voltage": "Art. 3.17 sub 3", "under_0_90": "Art. 3.13 sub 9a"}
+
+
+def article(req: dict, key: str) -> str:
+    """Article label from the requirements file (articles:), e.g. 'Art. 3.17 sub 7'."""
+    return str(((req or {}).get("articles") or {}).get(key) or _ARTICLES[key])
+
+
+def is_reference(c: dict) -> bool:
+    """The reference case (U 1.0, P 100 %, Q 0): id 'C00' (older runs: 'N')."""
+    return str(c.get("id", "")).split(CHARGING_SUFFIX)[0] in ("C00", "N")
+
+
+def mode_of(c: dict) -> str:
+    """'discharging' or 'charging' (rows of older runs: discharging)."""
+    m = c.get("mode")
+    if m in ("discharging", "charging"):
+        return m
+    return "charging" if str(c.get("id", "")).endswith(CHARGING_SUFFIX) else "discharging"
+
+
+def is_esm(cfg: dict) -> bool:
+    return str((cfg.get("plant") or {}).get("module", "ppm")).lower() == "esm"
+
+
+def charging_on(cfg: dict) -> bool:
+    """reactive_power.charging: true / false; null = on for an ESM (plant.module: esm)."""
+    v = (cfg.get("reactive_power") or {}).get("charging")
+    return is_esm(cfg) if v is None else bool(v)
+
+
+def points_covered(cfg: dict) -> dict:
+    """Points of the P-Q profile not run because a case covers them:
+    six_point_p of the high point null -> {'P5': 'C01', 'P6': 'C02'}."""
+    rp = cfg.get("reactive_power") or {}
+    if not rp.get("six_point", False):
+        return {}
+    pp = list(rp.get("six_point_p", [0.15, 0.40, 0.80]))
+    out = {}
+    for k, p in enumerate(pp):
+        if p is None:
+            out[f"P{2 * k + 1}"], out[f"P{2 * k + 2}"] = "C01", "C02"
+    return out
+
+
 def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     """
     Every load flow case of the study, in run order:
       group "rfg"   the case table of the grid code (13 cases for PPM < 300 kV),
-                    with reactive_power.reference_case a reference case "N"
-                    (U 1.0, P 100 %, Q 0) first, and with split_case_13 the
-                    "no requirement" case run twice: A with Q = 0, B with
-                    maximum lagging Q (as in the DNV memos)
-      group "six"   the six-point procedure (low / medium / high P, leading / lagging)
+                    with reactive_power.reference_case the reference case
+                    "C00" (U 1.0, P 100 %, Q 0) first; case 13 (no Q
+                    requirement) is one case at Q = 0, or with split_case_13
+                    two: A with Q = 0, B with maximum lagging Q
+      group "six"   Points 1-6 of the P-Q profile (NBNL PGMCVD 2.0 page 72):
+                    low / medium / high P, maximum leading / lagging; a point
+                    whose P is null in six_point_p is covered by cases 1 and 2
+                    and not run (see points_covered)
       group "sweep" capability sweeps for the diagrams (information only)
-    Each case: id, name, group, u, p, q_mode, q_target [pu of Pmax, sign:
-    + lagging], footnote, p_min (lowest P allowed by the footnote, None =
-    no floor / no reduction allowed when no footnote).
+    With charging (reactive_power.charging, or plant.module esm), the rfg and
+    six cases are repeated in charging mode after the discharging ones: P
+    negative, id + "-CH", the same Q requirement and footnotes (|P| reduced).
+    Each case: id, name, group, mode, u, p, q_mode, q_target [pu of Pmax,
+    sign: + lagging], footnote, p_min (lowest |P| allowed by the footnote,
+    None = no floor / no reduction allowed when no footnote).
+    reactive_power.footnote_095 "1" puts footnote 1 (0.93 Pmax floor) on the
+    cases at 0.95 pu instead of the table's footnote 2 (as the Calypso report).
     """
     module = str(cfg["plant"].get("module", "ppm")).lower()
     rp = cfg["reactive_power"]
     out = []
 
     def q_target(mode, u, p):
+        p = abs(p)                                   # charging: same requirement as |P|
         if mode == "max_lagging":
             return q_required(req, table, module, u, p, "supply")
         if mode == "max_leading":
@@ -140,53 +202,60 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
             return q_required(req, table, module, u, p, "supply")
         return 0.0                                   # zero, small, none
 
+    fn095 = rp.get("footnote_095")
     rows = list(req["case_tables"][table])
     if rp.get("reference_case", True):
-        rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None, "id": "N"}] + rows
+        rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None}] + rows
     for row in rows:
         u, p, mode, fn = float(row["u"]), float(row["p"]), row["q"], row.get("footnote")
         fn = str(fn) if fn is not None else None
+        if fn095 and fn and abs(u - 0.95) < 1e-9:
+            fn = str(fn095)
         red = req.get("p_reduction", {}).get(fn) if fn else None
         variants = [("", mode, q_target(mode, u, p))]
-        if mode == "none" and rp.get("split_case_13", True):
+        if mode == "none" and rp.get("split_case_13", False):
             variants = [("A", "none", 0.0),
                         ("B", "none_lagging", q_required(req, table, module, u, p, "supply"))]
         for suffix, m, qt in variants:
-            cid = row.get("id") or f"C{int(row['case']):02d}{suffix}"
-            out.append({"id": cid, "group": "rfg", "case": int(row["case"]),
+            cid = f"C{int(row['case']):02d}{suffix}"
+            out.append({"id": cid, "group": "rfg", "mode": "discharging", "case": int(row["case"]),
                         "name": f"EON {cid} U{u:.3f} P{p * 100:.0f} {m}",
                         "u": u, "p": p, "q_mode": m, "q_target": qt,
                         "footnote": fn, "p_reduction_allowed": red is not None,
                         "p_min": (red or {}).get("min_p")})
-    if not rp.get("six_point", False):
-        rp_six = []
-    else:
-        rp_six = rp.get("six_point_p", [0.15, 0.40, 0.80])
+    rp_six = list(rp.get("six_point_p", [0.15, 0.40, 0.80])) if rp.get("six_point", False) else []
     u6 = float(rp.get("six_point_u", 1.0))
     labels = ("low", "medium", "high")
     for k, p in enumerate(rp_six):
+        if p is None:
+            continue                                 # covered by cases 1 and 2
         lo, hi = req["six_point_ranges"][labels[k]]
         if not lo - 1e-9 <= float(p) <= hi + 1e-9:
             raise RuntimeError(f"six_point_p {p} is outside the {labels[k]} range "
-                               f"{lo}-{hi} pu of the six-point procedure.")
+                               f"{lo}-{hi} pu of Points 1-6 (NBNL PGMCVD 2.0 page 72).")
         for j, mode in enumerate(("max_leading", "max_lagging")):
             n = 2 * k + j + 1
-            out.append({"id": f"S{n}", "group": "six", "case": n,
-                        "name": f"EON S{n} U{u6:.3f} P{float(p) * 100:.0f} {mode}",
+            out.append({"id": f"P{n}", "group": "six", "mode": "discharging", "case": n,
+                        "name": f"EON P{n} U{u6:.3f} P{float(p) * 100:.0f} {mode}",
                         "u": u6, "p": float(p), "q_mode": mode,
                         "q_target": q_target(mode, u6, float(p)), "footnote": None,
                         "p_reduction_allowed": False, "p_min": None})
+    if charging_on(cfg):
+        out += [dict(c, id=c["id"] + CHARGING_SUFFIX, mode="charging", p=-c["p"] if c["p"] else 0.0,
+                     name=c["name"].replace("EON ", "EON CH ", 1)) for c in list(out)]
     if rp.get("sweeps", False):
         qreq = float(rp.get("sweep_q_request", 0.45))
         for p in rp.get("sweep_pq_p", []):
             for sgn, d in ((-1, "lead"), (1, "lag")):
                 out.append({"id": f"PQ{float(p) * 100:03.0f}{d}", "group": "sweep_pq",
+                            "mode": "discharging",
                             "name": f"sweep PQ P{float(p) * 100:.0f} {d}", "u": 1.0,
                             "p": float(p), "q_mode": f"request_{d}", "q_target": sgn * qreq,
                             "footnote": None, "p_reduction_allowed": False, "p_min": None})
         for u in rp.get("sweep_uq_u", []):
             for sgn, d in ((-1, "lead"), (1, "lag")):
                 out.append({"id": f"UQ{float(u) * 1000:04.0f}{d}", "group": "sweep_uq",
+                            "mode": "discharging",
                             "name": f"sweep UQ U{float(u):.3f} {d}", "u": float(u),
                             "p": 1.0, "q_mode": f"request_{d}", "q_target": sgn * qreq,
                             "footnote": None, "p_reduction_allowed": False, "p_min": None})

@@ -46,23 +46,31 @@ def natural(name):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(name))]
 
 
+def _label(c):
+    """'C07' -> '07', 'C13A' -> '13A', 'C00' -> '00', 'P1' -> 'P1' (as the report tables)."""
+    cid = str(c["id"]).split(ec.CHARGING_SUFFIX)[0]
+    return cid[1:] if cid.startswith("C") and cid[1:2].isdigit() else cid
+
+
 def case_title(sc_name, cases):
     """Readable title from the eon_1 case definition with this study case name."""
     c = next((c for c in cases if c.get("name") == sc_name), None)
     if c is None:
         return sc_name
-    if c["id"] == "N":
-        return "Reference case N: U 1.00 pu, P 100 % Pmax, Q 0"
-    cid = c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
-    return (f"Case {cid}: U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
-            f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
+    mode = ", charging" if ec.mode_of(c) == "charging" else ""
+    if ec.is_reference(c):
+        return f"Reference case 00: U 1.00 pu, P {c['p'] * 100:.0f} % Pmax, Q 0{mode}"
+    what = f"Point {_label(c)[1:]}" if _label(c).startswith("P") else f"Case {_label(c)}"
+    return (f"{what}: U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
+            f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}{mode}")
 
 
 def case_short(sc_name, cases):
+    """Column name: '07', 'P1'; charging: '07 ch' (eon_5 splits the modes on it)."""
     c = next((c for c in cases if c.get("name") == sc_name), None)
     if c is None:
         return sc_name[:28]
-    return c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
+    return _label(c) + (" ch" if ec.mode_of(c) == "charging" else "")
 
 
 def write_csv(results, path):
@@ -145,11 +153,11 @@ def run(app):
         results.append(res)
         allv = [(ld, n) for _, items in groups for n, _, ld in items]
         if err:
-            app.PrintWarn(f"  {res['short']:5s} load flow did not converge")
+            app.PrintWarn(f"  {res['short']:6s} load flow did not converge")
         elif allv:
             mx = max(allv)
             n_hi = sum(ld >= REPORT_FROM for ld, _ in allv)
-            app.PrintPlain(f"  {res['short']:5s} max {mx[0]:6.1f} % ({mx[1]}), "
+            app.PrintPlain(f"  {res['short']:6s} max {mx[0]:6.1f} % ({mx[1]}), "
                            f"{n_hi} element(s) at or above {REPORT_FROM:g} %")
 
     out = os.path.join(ec.results_dir(cfg, "results", tag), "eon_element_loading.csv")

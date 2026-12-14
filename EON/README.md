@@ -5,8 +5,10 @@ The folder is self-contained, with its own config, requirements file and helper 
 It doesn't use `Working Scripts\gcc_common.py`.
 
 Basis: NBNL "RfG compliance verification Power generating modules type B, C and D" v2.0,
-§4.2.8 *Reactive power capability simulations*, and Netcode elektriciteit Art. 3.19 sub 1-9
-(PPM). Footnotes come from Art. 3.19 sub 3 and 7 and Art. 3.15 sub 9a.
+§4.2.8 *Reactive power capability simulations* (and NBNL ESMCVD 2.0 for an electricity storage
+module), and the Systeemcode elektriciteit 2026 Art. 3.17 (PPM and ESM; was Netcode Art. 3.19).
+Footnotes come from Art. 3.17 sub 3 and 7 and Art. 3.13 sub 9a (was 3.15 sub 9a). The article
+labels in figures and text come from `articles:` in `netherlands_RfG_reactive_power.yaml`.
 
 ## Checklist for a new plant
 
@@ -78,8 +80,8 @@ Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to det
 
 | Group | Cases | Purpose |
 |---|---|---|
-| RfG cases | 13 for a PPM type B, C, D < 300 kV (12 for a PPM type D ≥ 300 kV) | The case table of §4.2.8 "Additional simulations for PPM and OPPM". |
-| Six-point | Low / medium / high P × max leading / lagging | The §4.2.8 procedure. Set the P values to the site test points (`six_point_p`). |
+| Cases 00-13 | Reference case 00 plus 13 cases for a PPM / ESM type B, C, D < 300 kV (12 for type D ≥ 300 kV) | The case table of §4.2.8 "Additional simulations for PPM and OPPM". |
+| Points 1-6 | Low / medium / high P × max leading / lagging | The §4.2.8 procedure. Set the P values in `six_point_p`; `null` means the point is covered by a case (default: Points 5 and 6 by cases 1 and 2, so only Points 1-4 run). |
 | Sweeps | P-Q at 1.0 pu, U-Q at Pmax | The capability line in the report figures: per point, the highest Q in each direction with every inverter limit held (bisection on the Q requested, up to `sweep_q_request`). |
 
 - Q sign: positive is lagging (supplied), negative is leading (absorbed), as in the compliance document.
@@ -100,11 +102,22 @@ A case **fulfils the requirement** when:
 - every inverter stays within its terminal voltage band (`inverter_u_range_pu`, e.g. 0.85-1.10 pu for the SUN2000-115KTL) and current limit (`inverter_imax_pu`).
 
 The cases are:
-- the reference case N (U 1.0, P 100 %, Q 0);
-- the RfG case table;
-- case 13, run twice: 13A (Q = 0) and 13B (Q max lagging).
+- the reference case 00 (U 1.0, P 100 %, Q 0);
+- the case table 01-13 (case 13 once, at Q = 0; `split_case_13: true` gives the old 13A / 13B);
+- Points 1-4 (5 and 6 are covered by cases 1 and 2).
 
-The six-point procedure and the capability sweeps are optional (`six_point`, `sweeps`).
+The points and the capability sweeps are optional (`six_point`, `sweeps`).
+
+**Charging mode (ESM).** With `plant.module: esm` (or `charging: true`), every case and point is
+run a second time in charging mode: the same U and Q at P = -P (ids `C07-CH`, `P1-CH`, study cases
+"EON CH ..."). The Q requirement and the footnote limits use |P|. Before the cases, eon_1 checks
+that the plant follows a negative P setpoint; it stops if the units cannot charge (for example a
+static generator with Pmin = 0). Pmax is searched in discharging mode only.
+
+**Footnotes.** Cases at U < 0.95 pu get their footnotes from the requirements file. With
+`footnote_095: "1"`, cases at exactly 0.95 pu also get footnote 1 (P may be reduced in favour of
+providing reactive power), as in the accepted Calypso report. P is reduced only as far as needed;
+table 2 shows the allowed range, e.g. "176.3 to 189.6 ¹⁾".
 With `case_capability: true`, each case also records the Q range reachable at its
 voltage and P with every inverter limit held (about 16 extra load flows per case), shown
 as the capability bar in the case plots.
@@ -132,7 +145,7 @@ P and the Q requirement both scale with Pmax, so the script bisects:
   is refined to `tol_mw`. Failing values below the result are printed and noted in the workbook.
   `scan_above_mw: 0` switches the scan off (each step is one run of every RfG case).
 
-The search runs in a scratch case, "EON Pmax search". The reference case N is not part of the search.
+The search runs in a scratch case, "EON Pmax search". The reference case 00 and the charging cases are not part of the search.
 
 The result is printed with the **limiting case and limit**, for example
 `C07 (U 1.100, P 100 %, zero): inverter Umax 1.101 pu > 1.1`. The workbook shows it too, plus a
@@ -183,7 +196,8 @@ Run it from PowerFactory (ComPython, no settings), or from the command line:
 `python eon_2_reactive_power_check.py [<run folder>] [--out <xlsx>]`.
 
 It writes `<root>\EON Results\<EON run>\eon_reactive_power.xlsx`: Summary first (fails in red),
-then RfG cases, Six-point, Sweeps, Pmax search and info.
+then Cases discharging, Points discharging, Cases charging, Points charging (ESM), Sweeps,
+Pmax search and info.
 
 The case table has a **Limiting quantity** column: the inverter quantity closest to its limit and
 its margin, e.g. "Umax, margin 0.0005 pu (sets Pmax)". Where a footnote allowed a P reduction it
@@ -213,9 +227,11 @@ It writes `<root>\EON Results\<EON run>\Report figures\`:
 | File | Use |
 |---|---|
 | `fig_uq_overview.png` | Main report: U-Q/Pmax at maximum capacity. Requirement (grey), every case (numbered dot), plant capability (blue line), the case that limits Pmax (orange ring). |
-| `fig_pq_overview.png` | Main report: P-Q/Pmax at U = 1.0 pu, cases 1-5. |
-| `fig_inverter_limits.png` | Main report: inverter terminal voltage per case (lowest to highest over all inverters) in the allowed band, and the highest current and apparent power per case against the limit. |
+| `fig_pq_overview.png` | Main report: P-Q/Pmax at U = 1.0 pu, cases 1-5 and Points 1-4. |
+| `fig_inverter_current.png` | Main report: highest inverter current and apparent power per case against the limit. |
+| `fig_inverter_voltage.png` | Main report: inverter terminal voltage per case (lowest to highest over all inverters) in the allowed band. |
 | `fig_inverter_pq.png` | Main report: the most loaded inverter in each case on the inverter P-Q diagram (datasheet curve from `inverter_pq_curve`, else the S circle). Cases at the same point share one label. |
+| `*_charging.png` | The same figures for charging mode (negative P), when charging was run. |
 | `case_<id>.png` | Appendix, four per page: one case with the required Q (diamond), the result (dot) and the capability at that point (blue bar). |
 | `captions.txt` | One caption per figure, e.g. "Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: inverter Umax, margin 0.0005 pu. This case limits Pmax." |
 
@@ -243,7 +259,7 @@ loading of every in-service element. The scratch cases (Pmax search, checks, swe
 It writes `<root>\EON Results\<EON run>\eon_element_loading.csv`:
 - one row per element, grouped (transformers, lines and cables, generating units, reactive power
   compensation) and sorted by name;
-- one column per case with the loading in %, and the maximum over all cases.
+- one column per case with the loading in % ("07", "P1", charging "07 ch"), and the maximum over all cases.
 
 The output window gives the highest loading per case and the number of elements at or above 80 %.
 
@@ -255,14 +271,15 @@ be pasted into Word:
 
 | File | Content |
 |---|---|
-| `table_1_scenarios.csv` | Cases in % of Pmax: voltage, P (with footnote), Q, remark. |
-| `table_2_targets.csv` | The same in MW / Mvar at this Pmax. |
-| `table_3_results_poc.csv` | Target and simulated U (kV), P and Q at the POC; reduced P marked with its footnote, e.g. 62.03 ¹⁾. |
-| `table_4_results_inverters.csv` | At the inverter terminals: max / min voltage (V), max current (A), max apparent power (MVA), and the same in pu. V, A and MVA only when every inverter has the same rating. |
-| `table_5_taps.csv` | Tap position of every transformer per case. |
-| `table_6_plant_data.csv` | Plant data for the model description: inverters, transformers, cables, limits, requirements. |
-| `notes.txt` | Footnotes and inverter limits (pu and V / A) to put under the tables. |
-| `draft_text.txt` | Draft summary / conclusion: compliance at Pmax, P reductions, inverter voltage / current / S extremes and the smallest margin, taps (OLTC range, fixed positions), elements above 100 % loading (from eon_3). Check and edit before use. |
+| `table_1_cases.csv` | One table: cases 00-13 and Points 1-6 in pu / % of Pmax: voltage, P (with footnote), Q, remark. |
+| `table_2_results_poc_<mode>.csv` | Per mode (discharging, charging): target and simulated U (kV), P and Q at the POC. Where a footnote allows a reduction the target P is the range, e.g. "176.3 to 189.6 ¹⁾"; covered points say "Covered by case n". |
+| `table_3_results_converters_<mode>.csv` | Per mode, at the converter terminals: max / min voltage (pu), max current (A), and P, Q, S of the most loaded unit. |
+| `table_4_taps.csv` | Tap position of every transformer per case (columns "07", "P1", "07 ch"). |
+| `table_5_plant_data.csv` | Plant data for the model description: module, grid code, operating modes, inverters, transformers, cables, limits. |
+| `table_6_loading_transformers_<mode>.csv` | Per mode: highest loading per transformer type per case (from eon_3). |
+| `table_7_loading_cables_<mode>.csv` | Per mode: highest loading per cable type per case (from eon_3). |
+| `notes.txt` | Footnotes, operating modes, inverter limits (pu and V / A) and the loading assumptions to put under the tables. |
+| `draft_text.txt` | Executive summary, chapter 4 notes per mode and conclusion (in the Calypso form): compliance at Pmax, P reductions, inverter voltage / current / S extremes and the smallest margin, taps (OLTC range, fixed positions), elements above 100 % loading (from eon_3). Check and edit before use. |
 
 ## eon_6 (single line diagrams)
 

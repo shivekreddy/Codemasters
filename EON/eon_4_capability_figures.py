@@ -8,12 +8,15 @@ eon_manifest.json) and writes the figures for the report:
         fig_uq_overview.png   U-Q/Pmax at maximum capacity: requirement, every
                               case and the plant capability (main report)
         fig_pq_overview.png   P-Q/Pmax at U = 1.0 pu (main report)
-        fig_inverter_limits.png  inverter terminal voltage per case in its band,
-                              highest current and apparent power per case
+        fig_inverter_current.png  highest converter current and apparent power
+                              per case against the limit
+        fig_inverter_voltage.png  converter terminal voltage per case in its band
         fig_inverter_pq.png   most loaded inverter per case on the inverter
                               P-Q diagram (datasheet curve: inverter_pq_curve)
         case_<id>.png         one small plot per case (appendix, 4 per page)
         captions.txt          one caption per figure, to paste under it
+    For an ESM run with charging the same figures again with "_charging"
+    (P negative: the P-Q plane is drawn below zero).
 
 The figures carry no title: the figure number and caption go in the report.
 Sized for a 16 cm text width (overviews) and 8 cm (case plots).
@@ -83,6 +86,18 @@ def _interp(pts, x):
     return np.interp(x, [a for a, _ in pts], [b for _, b in pts])
 
 
+def _art(man, key):
+    return e2.ec.article(man.get("requirements"), key)
+
+
+def _mode_rows(rows, mode):
+    return [r for r in rows if e2.ec.mode_of(r) == mode]
+
+
+def _suffix(mode):
+    return "" if mode == "discharging" else "_charging"
+
+
 def _profiles(man):
     req, table = man["requirements"], man["case_table"]
     module = str(man["plant"].get("module", "ppm")).lower()
@@ -90,7 +105,7 @@ def _profiles(man):
 
 
 def _uq_area(ax, uq):
-    """Required U-Q/Pmax area (Art. 3.19 sub 1, 2), 0.90-1.10 pu."""
+    """Required U-Q/Pmax area (Art. 3.17 sub 1, 2), 0.90-1.10 pu."""
     import numpy as np
     uu = np.linspace(0.90, 1.10, 300)
     ax.fill_betweenx(uu, -_interp(uq["absorb"], uu), _interp(uq["supply"], uu), color=REQ_FILL, lw=0)
@@ -101,15 +116,24 @@ def _uq_area(ax, uq):
                 color=REQ_LINE, lw=1.2)
 
 
-def _pq_area(ax, pq):
-    """Required P-Q/Pmax area (Art. 3.19 sub 5, 6)."""
+def _pq_area(ax, pq, sgn=1):
+    """Required P-Q/Pmax area (Art. 3.17 sub 5, 6); sgn -1: charging, drawn at
+    negative P (the same requirement for |P|)."""
     import numpy as np
     pp = np.linspace(0, 1, 200)
-    ax.fill_betweenx(pp, -_interp(pq["absorb"], pp), _interp(pq["supply"], pp), color=REQ_FILL, lw=0)
-    ax.plot(_interp(pq["supply"], pp), pp, color=REQ_LINE, lw=1.2)
-    ax.plot(-_interp(pq["absorb"], pp), pp, color=REQ_LINE, lw=1.2)
-    ax.plot([-_interp(pq["absorb"], 1.0), _interp(pq["supply"], 1.0)], [1.0, 1.0],
+    ax.fill_betweenx(sgn * pp, -_interp(pq["absorb"], pp), _interp(pq["supply"], pp),
+                     color=REQ_FILL, lw=0)
+    ax.plot(_interp(pq["supply"], pp), sgn * pp, color=REQ_LINE, lw=1.2)
+    ax.plot(-_interp(pq["absorb"], pp), sgn * pp, color=REQ_LINE, lw=1.2)
+    ax.plot([-_interp(pq["absorb"], 1.0), _interp(pq["supply"], 1.0)], [sgn, sgn],
             color=REQ_LINE, lw=1.2)
+
+
+def _p_axis(ax, sgn, fontsize=None):
+    """P/Pmax axis: 0 to 1 (discharging) or -1 to 0 (charging)."""
+    ax.set_ylim(*((-0.03, 1.06) if sgn > 0 else (-1.06, 0.03)))
+    kw = {"fontsize": fontsize} if fontsize else {}
+    ax.set_ylabel("P/Pmax at the POC" + ("" if sgn > 0 else "  (charging)"), **kw)
 
 
 def inverter_scale(man):
@@ -138,7 +162,7 @@ def inverter_q(rp, p_inv, side):
     return np.sqrt(np.clip(smax ** 2 - p_inv ** 2, 0.0, None))
 
 
-def _inverter_lines(ax, man, kind):
+def _inverter_lines(ax, man, kind, sgn=1):
     """Red line on either side: the sum of the inverter capabilities scaled to
     the POC axes (pu of Pmax). U-Q: vertical, the Q at P = Pmax. P-Q: the curve.
     Returns the x values drawn (empty when the installed capacity is unknown)."""
@@ -153,16 +177,19 @@ def _inverter_lines(ax, man, kind):
             q = float(inverter_q(rp, 1.0 / k, side)) * k
             x, y = [side * q, side * q], [0.85, 1.10]
         else:
-            pp = np.linspace(0.0, 1.06, 200)               # P/Pmax on the axis
-            x, y = side * inverter_q(rp, pp / k, side) * k, pp
+            pp = np.linspace(0.0, 1.06, 200)               # |P|/Pmax on the axis
+            x, y = side * inverter_q(rp, pp / k, side) * k, sgn * pp
         ax.plot(x, y, color=INV, lw=1.4, zorder=2)
         xs += [float(v) for v in np.atleast_1d(x)]
     return xs
 
 
 def case_no(cid):
-    """'C07' -> '7', 'C13A' -> '13A', others unchanged."""
-    return cid[1:].lstrip("0") if cid.startswith("C") and cid[1:2].isdigit() else cid
+    """'C07' -> '7', 'C07-CH' -> '7', 'C13A' -> '13A', 'C00' -> '0', 'P1' -> 'P1'."""
+    cid = str(cid).split(e2.ec.CHARGING_SUFFIX)[0]
+    if cid.startswith("C") and cid[1:2].isdigit():
+        return cid[1:].lstrip("0") or "0"
+    return cid
 
 
 def limiting_id(man):
@@ -184,7 +211,7 @@ def q_required_marker(r):
 
 def uses_pq(r):
     """Case plot on the P-Q/Pmax plane (low P cases) or the U-Q/Pmax plane."""
-    return r["p_target"] < 0.99
+    return abs(r["p_target"]) < 0.99
 
 
 def _xlim(ax, values):
@@ -208,46 +235,51 @@ def _label(ax, x, y, text):
 # FIGURES
 # ==============================================================================
 
-def overview(rows, man, out_dir, kind, show=None):
-    """kind 'uq': U-Q/Pmax at maximum capacity; 'pq': P-Q/Pmax at U = 1.0 pu."""
+def overview(rows, man, out_dir, kind, show=None, mode="discharging"):
+    """kind 'uq': U-Q/Pmax at maximum capacity; 'pq': P-Q/Pmax at U = 1.0 pu.
+    mode 'charging': the charging cases, P negative (capability lines and the
+    Pmax ring are for discharging only)."""
     plt = _mpl()
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     uq, pq = _profiles(man)
     pmax = float(man["plant"]["pmax_mw"])
-    ok = [r for r in rows if r["converged"] and r.get("q_poc_mvar") is not None]
-    lim_id = limiting_id(man)
+    sgn = 1 if mode == "discharging" else -1
+    ok = [r for r in _mode_rows(rows, mode) + ([r for r in rows if r["group"].startswith("sweep")]
+                                               if sgn < 0 else [])
+          if r["converged"] and r.get("q_poc_mvar") is not None]
+    lim_id = limiting_id(man) if sgn > 0 else None
 
     fig, ax = plt.subplots(figsize=(16 * CM, 10.5 * CM))
     _style(ax)
     if kind == "uq":
         _uq_area(ax, uq)
-        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N" and r["p_target"] >= 0.99]
+        sel = [r for r in ok if r["group"] == "rfg" and not e2.ec.is_reference(r)
+               and abs(r["p_target"]) >= 0.99]
         y_of = lambda r: r["u_poc"]                                       # noqa: E731
         sweep, key = "sweep_uq", "u_target"
         ax.text(0, 0.873, "0.85-0.90 pu: no Q requirement", ha="center", fontsize=7.5, color=MUTED)
         ax.set_ylim(0.84, 1.115)
         ax.set_ylabel("Voltage at the POC [pu]")
     else:
-        _pq_area(ax, pq)
-        red = pq.get("reduced_p_line")         # Art. 3.19 sub 7: [[P, |Q|/Pmax], ...]
+        _pq_area(ax, pq, sgn)
+        red = pq.get("reduced_p_line")         # Art. 3.17 sub 7: [[P, |Q|/Pmax], ...]
         if red:
             for side in (1, -1):
-                ax.plot([side * q for _, q in red], [p for p, _ in red], color=REQ_LINE,
+                ax.plot([side * q for _, q in red], [sgn * p for p, _ in red], color=REQ_LINE,
                         lw=1.0, ls=(0, (4, 2.5)), zorder=3)
-        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N"
-               and abs(r["u_target"] - 1.0) < 1e-9]                     # cases 1-5
+        sel = [r for r in ok if r["group"] in ("rfg", "six") and not e2.ec.is_reference(r)
+               and abs(r["u_target"] - 1.0) < 1e-9]                     # cases 1-5, points
         y_of = lambda r: r["p_poc_mw"] / pmax                             # noqa: E731
         sweep, key = "sweep_pq", "p_target"
-        ax.set_ylim(-0.03, 1.06)
-        ax.set_ylabel("P/Pmax at the POC")
+        _p_axis(ax, sgn)
 
     show = show or SHOW_DEFAULT
     has_cap, xs = False, []
     # red inverter line in the P-Q overview only (not in the U-Q overview)
-    xs_inv = (_inverter_lines(ax, man, kind)
+    xs_inv = (_inverter_lines(ax, man, kind, sgn)
               if show["inverter_capability"] and kind == "pq" else [])
-    sw = sorted([r for r in ok if r["group"] == sweep and show["plant_capability"]],
+    sw = sorted([r for r in ok if r["group"] == sweep and show["plant_capability"] and sgn > 0],
                 key=lambda r: r[key])
     for d in ("lag", "lead"):
         pts = [r for r in sw if r["q_mode"].endswith(d)]
@@ -271,11 +303,12 @@ def overview(rows, man, out_dir, kind, show=None):
 
     _xlim(ax, xs + xs_inv + [r["q_poc_mvar"] / pmax for r in sel])
     ax.set_xlabel("Q/Pmax at the POC  (+ supply / lagging)")
-    h = [Patch(color=REQ_FILL, label="Requirement (Art. 3.19)"),
+    h = [Patch(color=REQ_FILL, label=f"Requirement ({_art(man, 'requirement')})"),
          Line2D([], [], marker="o", ms=4.5, color=INK, ls="none", label="Simulated case")]
     if kind == "pq" and pq.get("reduced_p_line"):
+        sub = _art(man, "reduced_p").split("sub")[-1].strip()
         h.insert(1, Line2D([], [], color=REQ_LINE, lw=1.0, ls=(0, (4, 2.5)),
-                           label="Allowed P reduction (sub 7)"))
+                           label=f"Allowed P reduction (sub {sub})"))
     if any_fail:
         h.append(Line2D([], [], marker="x", ms=6, mew=1.8, color=INK, ls="none",
                         label="Case not fulfilled"))
@@ -290,7 +323,7 @@ def overview(rows, man, out_dir, kind, show=None):
     fig.legend(handles=h, loc="lower center", ncol=3 if rows2 else len(h), frameon=False,
                fontsize=8, handlelength=1.6, columnspacing=1.4)
     fig.tight_layout(rect=(0, 0.11 if rows2 else 0.06, 1, 1))
-    path = os.path.join(out_dir, f"fig_{kind}_overview.png")
+    path = os.path.join(out_dir, f"fig_{kind}_overview{_suffix(mode)}.png")
     fig.savefig(path, dpi=300)
     plt.close(fig)
     return path, has_cap
@@ -310,11 +343,11 @@ def case_figure(r, man, out_dir, show=None):
     fig, ax = plt.subplots(figsize=(8 * CM, 7 * CM))
     _style(ax)
     if pqp:
-        _pq_area(ax, pq)
+        sgn = -1 if r["p_target"] < 0 or e2.ec.mode_of(r) == "charging" else 1
+        _pq_area(ax, pq, sgn)
         y_req = r["p_target"]
         y_res = r["p_poc_mw"] / pmax if conv else y_req
-        ax.set_ylim(-0.03, 1.06)
-        ax.set_ylabel("P/Pmax at the POC", fontsize=8)
+        _p_axis(ax, sgn, 8)
     else:
         _uq_area(ax, uq)
         y_req = r["u_target"]
@@ -360,77 +393,99 @@ def case_figure(r, man, out_dir, show=None):
     return path
 
 
-def inverter_limits_figure(rows, man, out_dir):
-    """Inverter terminal voltage (min to max over all inverters) per case inside
-    the allowed band (left), highest current and apparent power per case
-    against the limit (right). Returns the path, or None without results."""
-    cases = [r for r in rows if r["group"] == "rfg" and r["converged"]
-             and r.get("unit_u_max_pu") is not None]
+def _inverter_cases(rows, mode):
+    return [r for r in _mode_rows(rows, mode) if r["group"] == "rfg" and r["converged"]
+            and r.get("unit_u_max_pu") is not None]
+
+
+def _case_axis(ax, cases):
+    x = list(range(len(cases)))
+    ax.set_xticks(x)
+    ax.set_xlim(-0.6, len(cases) - 0.4)
+    ax.set_xticklabels([case_no(r["id"]) for r in cases], fontsize=7.5)
+    ax.set_xlabel("Case", fontsize=8)
+
+
+def inverter_current_figure(rows, man, out_dir, mode="discharging"):
+    """Highest converter current and apparent power [pu of the rating] per case
+    against the limit (as Calypso Figure 4-4). Path, or None without results."""
+    cases = _inverter_cases(rows, mode)
     if not cases:
         return None
     plt = _mpl()
     from matplotlib.lines import Line2D
-    from matplotlib.patches import Patch
     rp = man.get("reactive_power", {})
-    lo, hi = rp.get("inverter_u_range_pu", [0.85, 1.10])
     ilim, slim = rp.get("inverter_imax_pu", 1.0), rp.get("inverter_smax_pu", 1.0)
-    x = list(range(len(cases)))
-    labels = [case_no(r["id"]) for r in cases]
-
-    # one above the other, full text width each: room for every case label (13A, 13B)
-    fig, (a1, a2) = plt.subplots(2, 1, figsize=(16 * CM, 11 * CM), sharex=True)
-    for ax in (a1, a2):
-        _style(ax)
-        ax.set_xticks(x)
-        ax.set_xlim(-0.6, len(cases) - 0.4)
-    a2.set_xticklabels(labels, fontsize=7.5)
-    a1.tick_params(labelbottom=False)
-    a2.set_xlabel("Case", fontsize=8)
-    a1.axhspan(lo, hi, color=REQ_FILL, lw=0)
-    for y in (lo, hi):
-        a1.axhline(y, color=REQ_LINE, lw=1.0)
-    for i, r in enumerate(cases):
-        umin = r.get("unit_u_min_pu", r["unit_u_max_pu"])
-        a1.plot([i, i], [umin, r["unit_u_max_pu"]], color=INK, lw=1.4)
-        a1.plot([i, i], [umin, r["unit_u_max_pu"]], "o", ms=3.2, color=INK)
-    a1.set_ylim(min(lo, min(r.get("unit_u_min_pu") or lo for r in cases)) - 0.03,
-                max(hi, max(r["unit_u_max_pu"] for r in cases)) + 0.03)
-    a1.set_ylabel("Terminal voltage [pu]", fontsize=8)
-
-    a2.axhline(ilim, color=REQ_LINE, lw=1.0)
+    fig, ax = plt.subplots(figsize=(16 * CM, 7 * CM))
+    _style(ax)
+    _case_axis(ax, cases)
+    ax.axhline(ilim, color=REQ_LINE, lw=1.0)
     if abs(slim - ilim) > 1e-9:
-        a2.axhline(slim, color=REQ_LINE, lw=1.0, ls="--")
+        ax.axhline(slim, color=REQ_LINE, lw=1.0, ls="--")
     xi = [i for i, r in enumerate(cases) if r.get("unit_imax_pu") is not None]
     xs = [i for i, r in enumerate(cases) if r.get("unit_smax_pu") is not None]
-    a2.plot(xi, [cases[i]["unit_imax_pu"] for i in xi], "o", ms=4, color=INK, ls="none")
-    a2.plot(xs, [cases[i]["unit_smax_pu"] for i in xs], "o", ms=7, mfc="none", mec=CAP,
+    ax.plot(xi, [cases[i]["unit_imax_pu"] for i in xi], "o", ms=4, color=INK, ls="none")
+    ax.plot(xs, [cases[i]["unit_smax_pu"] for i in xs], "o", ms=7, mfc="none", mec=CAP,
             mew=1.2, ls="none")
     top = max([ilim, slim] + [cases[i]["unit_imax_pu"] for i in xi]
               + [cases[i]["unit_smax_pu"] for i in xs])
-    a2.set_ylim(0, top * 1.1)
-    a2.set_ylabel("Current, apparent power [pu]", fontsize=8)
-
-    h = [Patch(color=REQ_FILL, label=f"Allowed voltage {lo:.2f}-{hi:.2f} pu"),
-         Line2D([], [], marker="o", ms=3.2, color=INK, lw=1.4, label="Min. to max. voltage"),
-         Line2D([], [], marker="o", ms=4, color=INK, ls="none", label="Current"),
+    ax.set_ylim(0, top * 1.1)
+    ax.set_ylabel("Current, apparent power [pu]", fontsize=8)
+    h = [Line2D([], [], marker="o", ms=4, color=INK, ls="none", label="Current"),
          Line2D([], [], marker="o", ms=7, mfc="none", mec=CAP, mew=1.2, ls="none",
                 label="Apparent power"),
          Line2D([], [], color=REQ_LINE, lw=1.0, label="Limit")]
     fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=7.5,
                handlelength=1.6, columnspacing=1.2)
-    fig.tight_layout(rect=(0, 0.05, 1, 1))
-    path = os.path.join(out_dir, "fig_inverter_limits.png")
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    path = os.path.join(out_dir, f"fig_inverter_current{_suffix(mode)}.png")
     fig.savefig(path, dpi=300)
     plt.close(fig)
     return path
 
 
-def inverter_pq_figure(rows, man, out_dir):
+def inverter_voltage_figure(rows, man, out_dir, mode="discharging"):
+    """Converter terminal voltage, lowest to highest over all converters, per
+    case inside the allowed band (as Calypso Figure 4-5). Path, or None."""
+    cases = _inverter_cases(rows, mode)
+    if not cases:
+        return None
+    plt = _mpl()
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    lo, hi = man.get("reactive_power", {}).get("inverter_u_range_pu", [0.85, 1.10])
+    fig, ax = plt.subplots(figsize=(16 * CM, 7 * CM))
+    _style(ax)
+    _case_axis(ax, cases)
+    ax.axhspan(lo, hi, color=REQ_FILL, lw=0)
+    for y in (lo, hi):
+        ax.axhline(y, color=REQ_LINE, lw=1.0)
+    for i, r in enumerate(cases):
+        umin = r.get("unit_u_min_pu", r["unit_u_max_pu"])
+        ax.plot([i, i], [umin, r["unit_u_max_pu"]], color=INK, lw=1.4)
+        ax.plot([i, i], [umin, r["unit_u_max_pu"]], "o", ms=3.2, color=INK)
+    ax.set_ylim(min(lo, min(r.get("unit_u_min_pu") or lo for r in cases)) - 0.03,
+                max(hi, max(r["unit_u_max_pu"] for r in cases)) + 0.03)
+    ax.set_ylabel("Terminal voltage [pu]", fontsize=8)
+    h = [Patch(color=REQ_FILL, label=f"Allowed voltage {lo:.2f}-{hi:.2f} pu"),
+         Line2D([], [], marker="o", ms=3.2, color=INK, lw=1.4, label="Min. to max. voltage")]
+    fig.legend(handles=h, loc="lower center", ncol=len(h), frameon=False, fontsize=7.5,
+               handlelength=1.6, columnspacing=1.2)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    path = os.path.join(out_dir, f"fig_inverter_voltage{_suffix(mode)}.png")
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
+    return path
+
+
+def inverter_pq_figure(rows, man, out_dir, mode="discharging"):
     """Operating point of the most loaded inverter per case on the inverter
     P-Q diagram (pu of its rating): the datasheet curve
     (reactive_power.inverter_pq_curve, [[Q, P], ...]) or, without it, the
-    apparent power limit. Returns (path, from datasheet) or (None, False)."""
-    cases = [r for r in rows if r["group"] == "rfg" and r["converged"]
+    apparent power limit. Charging: drawn at negative P, the curve mirrored.
+    Returns (path, from datasheet) or (None, False)."""
+    sgn = 1 if mode == "discharging" else -1
+    cases = [r for r in _mode_rows(rows, mode) if r["group"] == "rfg" and r["converged"]
              and r.get("unit_smax_p_pu") is not None and r.get("unit_smax_q_pu") is not None]
     if not cases:
         return None, False
@@ -450,13 +505,14 @@ def inverter_pq_figure(rows, man, out_dir):
         lead = [(q, p) for q, p in pts if q <= 0]
         qq = [q for q, _ in lead[::-1]] + [q for q, _ in lag]
         pp = [p for _, p in lead[::-1]] + [p for _, p in lag]
+        pp = [sgn * p for p in pp]
         ax.fill(qq, pp, color=REQ_FILL, lw=0)
         ax.plot(qq, pp, color=REQ_LINE, lw=1.2)
-        area = "Inverter capability (datasheet)"
+        area = "Inverter capability (datasheet" + (")" if sgn > 0 else ", mirrored)")
     else:
         t = np.linspace(-np.pi / 2, np.pi / 2, 200)
-        ax.fill(np.r_[smax * np.sin(t), 0], np.r_[smax * np.cos(t), 0], color=REQ_FILL, lw=0)
-        ax.plot(smax * np.sin(t), smax * np.cos(t), color=REQ_LINE, lw=1.2)
+        ax.fill(np.r_[smax * np.sin(t), 0], sgn * np.r_[smax * np.cos(t), 0], color=REQ_FILL, lw=0)
+        ax.plot(smax * np.sin(t), sgn * smax * np.cos(t), color=REQ_LINE, lw=1.2)
         area = f"S = {smax:g} pu of the rating"
     # cases at (almost) the same point share one dot and one label "1, 6, 12"
     groups = []
@@ -470,18 +526,18 @@ def inverter_pq_figure(rows, man, out_dir):
     placed = []
     for q, p, ids in sorted(groups):
         ax.plot(q, p, "o", ms=4.5, color=INK, zorder=4)
-        if p > 0.6:                      # near the curve: label below, inside the area,
-            off = -11                    # one line lower where a neighbour's label is
+        if abs(p) > 0.6:                 # near the curve: label inside the area,
+            off = -11 * sgn              # one line further in where a neighbour's label is
             while any(abs(q - q2) < 0.12 * (len(ids) + n2) / 2 and abs(p - p2) < 0.1
                       and o2 == off for q2, p2, n2, o2 in placed):
-                off -= 10
+                off -= 10 * sgn
             placed.append((q, p, len(ids), off))
             ax.annotate(", ".join(ids), (q, p), xytext=(0, off), textcoords="offset points",
                         fontsize=7.5, color=INK, ha="center")
         else:
             _label(ax, q, p, ", ".join(ids))
     ax.set_xlim(-1.1, 1.1)
-    ax.set_ylim(-0.03, 1.12)              # figure size keeps the circle round
+    ax.set_ylim(*((-0.03, 1.12) if sgn > 0 else (-1.12, 0.03)))  # figure size keeps it round
     ax.set_xlabel("Q / Srated at the inverter  (+ supply / lagging)", fontsize=8)
     ax.set_ylabel("P / Srated at the inverter", fontsize=8)
     h = [Patch(color=REQ_FILL, label=area),
@@ -489,7 +545,7 @@ def inverter_pq_figure(rows, man, out_dir):
                 label="Most loaded inverter per case")]
     fig.legend(handles=h, loc="lower center", ncol=2, frameon=False, fontsize=8)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
-    path = os.path.join(out_dir, "fig_inverter_pq.png")
+    path = os.path.join(out_dir, f"fig_inverter_pq{_suffix(mode)}.png")
     fig.savefig(path, dpi=300)
     plt.close(fig)
     return path, bool(curve)
@@ -499,18 +555,25 @@ def inverter_pq_figure(rows, man, out_dir):
 # CAPTIONS
 # ==============================================================================
 
+def _mode_text(r):
+    return " Charging." if e2.ec.mode_of(r) == "charging" else ""
+
+
 def case_caption(r, man):
     """'Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: inverter Umax,
-    margin 0.0005 pu. This case limits Pmax.'"""
+    margin 0.0005 pu. This case limits Pmax.' (Points: 'Point 1: ...')."""
     e = e2.evaluate(r, man)
     pmax = float(man["plant"]["pmax_mw"])
-    head = (f"Case {case_no(r['id'])}: U {r['u_target']:.2f} pu, P {r['p_target'] * 100:.0f} %, "
+    n = case_no(r["id"])
+    what = ("Reference case 00" if e2.ec.is_reference(r) else
+            f"Point {n[1:]}" if n.startswith("P") else f"Case {n}")
+    head = (f"{what}: U {r['u_target']:.2f} pu, P {r['p_target'] * 100:.0f} %, "
             f"{Q_CAPTION.get(r['q_mode'], r['q_mode'])}.")
     if not r["converged"]:
-        return head + " Not fulfilled: load flow not converged."
+        return head + " Not fulfilled: load flow not converged." + _mode_text(r)
     if e["result"] != "PASS":
         why = [f for f in e["flags"] if not f.startswith("P reduced")]
-        return head + " Not fulfilled: " + "; ".join(why) + "."
+        return head + " Not fulfilled: " + "; ".join(why) + "." + _mode_text(r)
     b = e.get("binding")
     lim = LIMIT_TEXT.get(b, b)
     if r.get("p_reduced"):
@@ -520,18 +583,24 @@ def case_caption(r, man):
         txt = " Fulfilled" + (f"; limiting: {lim}, margin {e['margins'][b]:.4f} pu." if b else ".")
     if r["id"] == limiting_id(man):
         txt += " This case limits Pmax."
-    return head + txt
+    return head + txt + _mode_text(r)
 
 
-def overview_captions(man, has_cap_uq, has_cap_pq, has_inv=True):
+def overview_captions(man, has_cap_uq, has_cap_pq, has_inv=True, mode="discharging"):
     pmax = float(man["plant"]["pmax_mw"])
-    cap = " and plant capability with every inverter limit held" if has_cap_uq else ""
-    uq = (f"U-Q/Pmax at maximum capacity (Pmax = {pmax:.2f} MW): requirement, simulated cases{cap}. "
-          "Cases with a footnote are shown at the reduced P they reached.")
-    pq = ("P-Q/Pmax at U = 1.00 pu: requirement, simulated cases 1-5"
-          + (" and plant capability." if has_cap_pq else ".")
-          + " Dashed line: at high P and Q, P may be reduced along this line to 0.93 Pmax "
-            "at Q = 0.33 Pmax (Art. 3.19 sub 7), so a case on it fulfils the requirement.")
+    ch = mode == "charging"
+    cap = " and plant capability with every inverter limit held" if has_cap_uq and not ch else ""
+    tail = (" Charging (P negative): the requirement applies in discharging; the charging "
+            "cases show operation in both directions." if ch else "")
+    uq = (f"U-Q/Pmax at maximum capacity (Pmax = {pmax:.2f} MW): requirement "
+          f"({_art(man, 'uq_profile')}), simulated cases{cap}. "
+          "Cases with a footnote are shown at the reduced P they reached." + tail)
+    sub = _art(man, "reduced_p")
+    pq = (f"P-Q/Pmax at U = 1.00 pu: requirement ({_art(man, 'pq_profile')}), simulated cases "
+          "1-5 and Points 1-6"
+          + (" and plant capability." if has_cap_pq and not ch else ".")
+          + f" Dashed line: at high P and Q, |P| may be reduced along this line to 0.93 Pmax "
+            f"at Q = 0.33 Pmax ({sub}), so a case on it fulfils the requirement.")
     k = inverter_scale(man)
     if k and has_inv:
         src = ("datasheet curve" if (man.get("reactive_power") or {}).get("inverter_pq_curve")
@@ -540,7 +609,7 @@ def overview_captions(man, has_cap_uq, has_cap_pq, has_inv=True):
                "installed) at their terminals; the gap to the plant capability is the reactive "
                "power consumption and losses of the cables and transformers.")
         pq += inv
-    return uq, pq
+    return uq, pq + tail
 
 
 # ==============================================================================
@@ -566,27 +635,43 @@ def run(folder: str, out_dir: str, show: dict | None = None) -> int:
     rows, man = e2.load_run(folder)
     show = show or figure_options()
     os.makedirs(out_dir, exist_ok=True)
-    f_uq, cap_uq = overview(rows, man, out_dir, "uq", show)
-    f_pq, cap_pq = overview(rows, man, out_dir, "pq", show)
-    c_uq, c_pq = overview_captions(man, cap_uq, cap_pq, show["inverter_capability"])
-    lines = [f"{os.path.basename(f_uq)}: {c_uq}", f"{os.path.basename(f_pq)}: {c_pq}", ""]
     rp = man.get("reactive_power", {})
     band = rp.get("inverter_u_range_pu", [0.85, 1.10])
-    f_lim = inverter_limits_figure(rows, man, out_dir)
-    if f_lim:
-        lines.insert(2, f"{os.path.basename(f_lim)}: Inverter terminal voltage, lowest to "
-                        f"highest over all inverters, against the allowed range "
-                        f"{band[0]:.2f}-{band[1]:.2f} pu (top), and the highest inverter current "
-                        f"and apparent power in pu of the inverter rating against the limit "
-                        f"(bottom), per case. Below 1.0 pu terminal voltage the current is "
-                        f"higher than the apparent power (I = S / U).")
-    f_ipq, sheet = inverter_pq_figure(rows, man, out_dir)
-    if f_ipq:
-        lines.insert(2, f"{os.path.basename(f_ipq)}: Operating point of the most loaded "
-                        "inverter in each case on the inverter P-Q diagram"
-                        + (" (capability from the datasheet)." if sheet else
-                           " (apparent power limit; datasheet curve not given)."))
-    cases = [r for r in rows if r["group"] in ("rfg", "six") and r["id"] != "N"]
+    modes = [m for m in ("discharging", "charging")
+             if any(e2.ec.mode_of(r) == m and r["group"] == "rfg" for r in rows)]
+    lines, n_fig, cap_uq, cases = [], 0, False, []
+    for mode in modes:
+        tag = "" if mode == "discharging" else " Charging."
+        f_uq, c_uq_has = overview(rows, man, out_dir, "uq", show, mode)
+        f_pq, c_pq_has = overview(rows, man, out_dir, "pq", show, mode)
+        cap_uq |= c_uq_has
+        c_uq, c_pq = overview_captions(man, c_uq_has, c_pq_has, show["inverter_capability"], mode)
+        lines += [f"{os.path.basename(f_uq)}: {c_uq}", f"{os.path.basename(f_pq)}: {c_pq}"]
+        n_fig += 2
+        f_i = inverter_current_figure(rows, man, out_dir, mode)
+        if f_i:
+            lines.append(f"{os.path.basename(f_i)}: Highest converter current and apparent power "
+                         "in pu of the converter rating per case, against the limit. Below "
+                         "1.0 pu terminal voltage the current is higher than the apparent power "
+                         f"(I = S / U).{tag}")
+            n_fig += 1
+        f_v = inverter_voltage_figure(rows, man, out_dir, mode)
+        if f_v:
+            lines.append(f"{os.path.basename(f_v)}: Converter terminal voltage, lowest to highest "
+                         f"over all converters, per case, against the allowed range "
+                         f"{band[0]:.2f}-{band[1]:.2f} pu.{tag}")
+            n_fig += 1
+        f_ipq, sheet = inverter_pq_figure(rows, man, out_dir, mode)
+        if f_ipq:
+            lines.append(f"{os.path.basename(f_ipq)}: Operating point of the most loaded "
+                         "converter in each case on the converter P-Q diagram"
+                         + (" (capability from the datasheet" + (", mirrored for charging)."
+                                                                if mode == "charging" else ").")
+                            if sheet else " (apparent power limit; datasheet curve not given).")
+                         + tag)
+            n_fig += 1
+        lines.append("")
+    cases = [r for r in rows if r["group"] in ("rfg", "six") and not e2.ec.is_reference(r)]
     for r in cases:
         p = case_figure(r, man, out_dir, show)
         lines.append(f"{os.path.basename(p)}: {case_caption(r, man)}")
@@ -597,8 +682,7 @@ def run(folder: str, out_dir: str, show: dict | None = None) -> int:
     if show["case_capability"] and not any(r.get("cap_lead_mvar") is not None for r in cases):
         _say("No capability bars in the case plots: run eon_1 with "
              "reactive_power.case_capability: true.")
-    _say(f"{2 + bool(f_lim) + bool(f_ipq) + len(cases)} figures and captions.txt "
-         f"written to:\n  {out_dir}")
+    _say(f"{n_fig + len(cases)} figures and captions.txt written to:\n  {out_dir}")
     return 0
 
 
