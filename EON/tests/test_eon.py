@@ -91,8 +91,8 @@ def test_rfg_cases_reference_and_case_13_split():
     cases = ec.case_list(cfg66(), REQ, "ppm_lt_300kV")
     rfg = [c for c in cases if c["group"] == "rfg"]
     t = {c["id"]: c for c in rfg}
-    assert [c["id"] for c in rfg] == ["N"] + [f"C{k:02d}" for k in range(1, 13)] + ["C13A", "C13B"]
-    assert t["N"]["u"] == 1.0 and t["N"]["p"] == 1.0 and t["N"]["q_mode"] == "zero"
+    assert [c["id"] for c in rfg] == ["C00"] + [f"C{k:02d}" for k in range(1, 13)] + ["C13A", "C13B"]
+    assert t["C00"]["u"] == 1.0 and t["C00"]["p"] == 1.0 and t["C00"]["q_mode"] == "zero"
     assert t["C01"]["q_target"] == pytest.approx(-0.33) and t["C01"]["p_min"] == 0.93
     assert t["C02"]["q_target"] == pytest.approx(0.33)
     assert t["C06"]["u"] == 1.10 and t["C06"]["q_target"] == pytest.approx(-0.33)
@@ -704,7 +704,7 @@ def test_report_tables(tmp_path):
             return list(csv.reader(f))
     t1 = {r[0]: r for r in tab("table_1_scenarios.csv")}
     assert t1["1"][2] == "100 % of Pmax¹⁾" and t1["1"][3] == "-33 % of Pmax"
-    assert t1["5"][3] == "-10 % to +10 % of Pmax" and t1["N"][3] == "0 % of Pmax"
+    assert t1["5"][3] == "-10 % to +10 % of Pmax" and t1["00"][3] == "0 % of Pmax"
     t2 = {r[0]: r for r in tab("table_2_targets.csv")}
     assert t2["2"][2] == f"{PMAX:.2f}¹⁾" and t2["2"][3] == f"{0.33 * PMAX:+.2f}"
     t3 = {r[0]: r for r in tab("table_3_results_poc.csv")}
@@ -783,12 +783,12 @@ def test_taps_and_model_summary_read_from_model():
 def test_sld_names_and_captions():
     import eon_6_sld_export as e6
     cases = [{"id": "C07", "name": "EON C07 U1.100 P100 zero", "u": 1.1, "p": 1.0, "q_mode": "zero"},
-             {"id": "N", "name": "EON N", "u": 1.0, "p": 1.0, "q_mode": "zero"}]
+             {"id": "C00", "name": "EON C00", "u": 1.0, "p": 1.0, "q_mode": "zero"}]
     assert e6.file_id("EON C07 U1.100 P100 zero", cases) == "C07"
     assert e6.file_id("My case 1/2", cases) == "My_case_1_2"
     assert e6.caption("EON C07 U1.100 P100 zero", cases) == (
         "Single line diagram with load flow results, case 7: U 1.10 pu, P 100 % Pmax, Q 0.")
-    assert "reference case N" in e6.caption("EON N", cases)
+    assert "reference case 00" in e6.caption("EON C00", cases)
 
 
 def test_draft_text_pmax_and_p_reduction(tmp_path):
@@ -1019,28 +1019,35 @@ def test_check_controls_charging(monkeypatch):
         pl.check_controls(PMAX, lambda t: None, charging=True)
 
 
-def test_pmax_search_covers_charging_cases(monkeypatch):
-    """Charging cases are part of the Pmax search: a plant that cannot charge
-    beyond 150 MW limits Pmax to 150 MW although discharging allows more."""
+def test_pmax_search_discharging_only(monkeypatch):
+    """The Pmax search covers the discharging RfG cases only: a plant that cannot
+    charge beyond 150 MW still gets the discharging Pmax (here the upper bound
+    250 MW); the charging cases are run at that Pmax and fail there. The search
+    never runs case 00, a point or a charging case."""
     monkeypatch.setattr(sys.modules[__name__], "SMAX", 400.0)
     ns, app = load_eon1(), FakePF()
     app.inv.sgn, app.inv.ngnum = 400.0, 1
     pl = plant(ns, app)
     pl.orientation = -1
     solve = app.solve
+    seen = []
 
     def capped():
         app.pfc.psetp = max(app.pfc.psetp, -150.0)
         return solve()
     app.ldf.Execute = capped
-    c = esm_cfg(sweeps=False, six_point=False)
+    c = esm_cfg(sweeps=False, six_point=True, six_point_p=[0.10, 0.30, None], six_point_q=0.33)
     pl.cfg = c
     pl.cfg["pmax_search"] = {"max_mw": 250.0, "tol_mw": 0.1, "scan_above_mw": 0}
     pl.pmax = None
-    rfg = [x for x in ec.case_list(c, REQ, "ppm_lt_300kV") if x["group"] == "rfg"]
-    pmax, lim, log, _ = pl.search_pmax(rfg, lambda t: None)
-    # charging holds -150 MW: passes up to 150 MW + the P tolerance (0.1 % Pmax)
-    assert 149.8 <= pmax <= 150.0 * 1.001 + 1e-6 and "-CH" in lim.split()[0]
+    cases = ec.case_list(c, REQ, "ppm_lt_300kV")
+    run = pl.run_case
+    pl.run_case = lambda case: (seen.append(case["id"]), run(case))[1]
+    pmax, lim, log, note = pl.search_pmax([x for x in cases if x["group"] == "rfg"], lambda t: None)
+    assert pmax == 250.0 and lim is None and "upper bound" in note
+    assert seen and all(not i.endswith("-CH") and i != "C00" and not i.startswith("P") for i in seen)
+    c7 = next(x for x in cases if x["id"] == "C07-CH")
+    assert not pl.acceptable(c7, run(c7))                         # charging fails at 250 MW
 
 
 def esm_run(tmp_path):
@@ -1074,7 +1081,7 @@ def test_esm_check_figures_tables(tmp_path):
     rows, man = e2.load_run(folder)
     assert {r["mode"] for r in rows} == {"discharging", "charging"}
     res = {r["id"]: e2.evaluate(r, man)["result"] for r in rows}
-    assert res["C02-CH"] == "PASS" and res["C07-CH"] == "PASS" and res["S1-CH"] == "PASS"
+    assert res["C02-CH"] == "PASS" and res["C07-CH"] == "PASS" and res["P1-CH"] == "PASS"
     # mode_rows: charging as |P|, ids without -CH, limiting case of that mode only
     rc, mc = e2.mode_rows(rows, man, "charging")
     assert all(not r["id"].endswith("-CH") for r in rc) and min(r["p_target"] for r in rc) >= 0
@@ -1087,7 +1094,7 @@ def test_esm_check_figures_tables(tmp_path):
     figs = os.path.join(folder, "figs")
     assert e4.run(folder, figs, dict(e4.SHOW_DEFAULT)) == 0
     for f in ("fig_uq_overview.png", "case_C07.png", os.path.join("Charging", "case_C07.png"),
-              os.path.join("Charging", "case_S1.png"), os.path.join("Charging", "captions.txt")):
+              os.path.join("Charging", "case_P1.png"), os.path.join("Charging", "captions.txt")):
         assert os.path.isfile(os.path.join(figs, f)), f
     cap = open(os.path.join(figs, "Charging", "captions.txt"), encoding="utf-8").read()
     assert "Case 7, charging: U 1.10 pu, P -100 %" in cap and "This case limits Pmax." in cap
@@ -1106,8 +1113,59 @@ def test_esm_check_figures_tables(tmp_path):
         txt = open(os.path.join(tabs, sub, "draft_text.txt"), encoding="utf-8").read()
         assert f"in {mode} mode" in txt and "type D N-ESM by its maximum capacity" in txt
         assert "110 kV" not in txt and "power park module was simulated" not in txt
-        assert "in discharging and in charging mode" in txt
+        assert "in discharging mode (the charging cases are run at this Pmax)" in txt
     assert "(charging)" in __import__("eon_6_sld_export").caption(
         "EON CH C07 U1.100 P-100 zero", ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV"))
     names = {c["id"]: c["name"] for c in ec.case_list(esm_cfg(), REQ, "ppm_lt_300kV")}
     assert names["C07-CH"] == "EON CH C07 U1.100 P-100 zero" and names["C05-CH"].endswith("P0 small")
+
+
+
+# ==============================================================================
+# Rev 1 case table: case 13 once at Q 0, reference case 00, Points 1-4 at
+# Q +/-0.33, results.json
+# ==============================================================================
+
+def test_case_13_once_at_q0_and_reference_00():
+    c = esm_cfg(split_case_13=False, six_point=True, six_point_p=[0.10, 0.30, None],
+                six_point_q=0.33, sweeps=False)
+    cases = ec.case_list(c, REQ, "ppm_lt_300kV")
+    dis = [x["id"] for x in cases if x["mode"] == "discharging"]
+    assert dis == ["C00"] + [f"C{k:02d}" for k in range(1, 14)] + ["P1", "P2", "P3", "P4"]
+    t = {x["id"]: x for x in cases}
+    assert t["C13"]["q_mode"] == "none" and t["C13"]["q_target"] == 0.0 and t["C13"]["u"] == 0.85
+    assert t["C13"]["footnote"] is None and t["C13"]["p"] == 1.0          # 220 kV: no footnote 3
+    assert "C13B" not in t and "C13B-CH" not in t and "C13-CH" in t
+    assert len(cases) == 2 * 18
+    for k, (p, q) in enumerate([(0.10, -0.33), (0.10, 0.33), (0.30, -0.33), (0.30, 0.33)], 1):
+        assert t[f"P{k}"]["p"] == p and t[f"P{k}"]["q_target"] == q
+        assert t[f"P{k}-CH"]["p"] == -p and t[f"P{k}-CH"]["q_target"] == q
+    assert [ec.case_label(i) for i in ("C00", "C07", "C13A", "C07-CH", "C00-CH", "P1")] == \
+        ["00", "7", "13A", "7-CH", "00-CH", "P1"]
+    # the shipped config gives this case list at 220 kV
+    cf, req, table = ec.load_config(os.path.join(EON, "eon_config.yaml"))
+    assert cf["plant"]["poc_voltage_kv"] == 220.0 and table == "ppm_lt_300kV"
+    assert [x["id"] for x in ec.case_list(cf, req, table)] == [x["id"] for x in cases]
+
+
+def test_points_without_six_point_q_use_profile():
+    t = {x["id"]: x for x in ec.case_list(cfg(six_point_p=[0.10, 0.30, None]), REQ, "ppm_lt_300kV")}
+    assert t["P1"]["q_target"] == pytest.approx(-0.165) and t["P4"]["q_target"] == pytest.approx(0.33)
+    assert "P5" not in t
+
+
+def test_results_json(tmp_path):
+    folder = esm_run(tmp_path)
+    out = os.path.join(folder, "res", "x.xlsx")
+    assert e2.run(folder, out) == 0
+    res = json.load(open(os.path.join(folder, "res", "results.json")))
+    assert res["pmax_mw"] == round(PMAX, 3) and res["limiting_case"] == "07"
+    assert res["esm_type"] == "D" and res["poc_voltage_kv"] == 220.0
+    assert set(res["cp"]) == {"dis", "chg"} and "00" in res["cp"]["dis"] and "P1" in res["cp"]["chg"]
+    c2 = res["cp"]["chg"]["02"]
+    assert set(c2) == {"U", "U_kV", "P", "Q", "P_pct", "Q_pct", "Qreq", "reduced", "pass"}
+    assert c2["P"] < 0 and c2["U_kV"] == pytest.approx(c2["U"] * 220.0, abs=0.01)
+    assert set(res["conv"]["dis"]["07"]) == {"Vmax", "Vmin", "I", "S", "I_unit", "flags"}
+    rows, man = e2.load_run(folder)
+    assert res["confirmed"] == all(e2.evaluate(r, man)["result"] == "PASS"
+                                   for r in rows if r["group"] in ("rfg", "six"))

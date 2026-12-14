@@ -168,8 +168,10 @@ def _p_label(man, text):
 
 
 def case_no(cid):
-    """'C07' -> '7', 'C13A' -> '13A', others unchanged."""
-    return cid[1:].lstrip("0") if cid.startswith("C") and cid[1:2].isdigit() else cid
+    """'C07' -> '7', 'C13A' -> '13A', 'C00' -> '00', others unchanged."""
+    if cid.startswith("C") and cid[1:2].isdigit():
+        return cid[1:].lstrip("0") or "00"          # C00: reference case 00
+    return cid
 
 
 def limiting_id(man):
@@ -229,7 +231,8 @@ def overview(rows, man, out_dir, kind, show=None):
     _style(ax)
     if kind == "uq":
         _uq_area(ax, uq)
-        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N" and r["p_target"] >= 0.99]
+        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != e2.ec.REFERENCE_ID
+               and r["p_target"] >= 0.99]
         y_of = lambda r: r["u_poc"]                                       # noqa: E731
         sweep, key = "sweep_uq", "u_target"
         ax.text(0, 0.873, "0.85-0.90 pu: no Q requirement", ha="center", fontsize=7.5, color=MUTED)
@@ -242,7 +245,7 @@ def overview(rows, man, out_dir, kind, show=None):
             for side in (1, -1):
                 ax.plot([side * q for _, q in red], [p for p, _ in red], color=REQ_LINE,
                         lw=1.0, ls=(0, (4, 2.5)), zorder=3)
-        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != "N"
+        sel = [r for r in ok if r["group"] == "rfg" and r["id"] != e2.ec.REFERENCE_ID
                and abs(r["u_target"] - 1.0) < 1e-9]                     # cases 1-5
         y_of = lambda r: r["p_poc_mw"] / pmax                             # noqa: E731
         sweep, key = "sweep_pq", "p_target"
@@ -617,7 +620,7 @@ def _run_mode(rows, man, out_dir, show):
                         "inverter in each case on the inverter P-Q diagram"
                         + (" (capability from the datasheet)." if sheet else
                            " (apparent power limit; datasheet curve not given)."))
-    cases = [r for r in rows if r["group"] in ("rfg", "six") and r["id"] != "N"]
+    cases = [r for r in rows if r["group"] in ("rfg", "six") and r["id"] != e2.ec.REFERENCE_ID]
     for r in cases:
         p = case_figure(r, man, out_dir, show)
         lines.append(f"{os.path.basename(p)}: {case_caption(r, man)}")

@@ -56,10 +56,10 @@ def caption(sc_name, cases):
         return f"Single line diagram with load flow results, study case {sc_name}."
     ch = c["id"].endswith("-CH")                 # ESM charging copy (eon_common.CHARGING_SUFFIX)
     base = c["id"][:-3] if ch else c["id"]
-    if base == "N":
-        what = f"reference case N: U 1.00 pu, P {'-' if ch else ''}100 % Pmax, Q 0"
+    if base == "C00":
+        what = f"reference case 00: U 1.00 pu, P {'-' if ch else ''}100 % Pmax, Q 0"
     else:
-        cid = base[1:].lstrip("0") if base.startswith("C") else base
+        cid = ec.case_label(base)
         what = (f"case {cid}: U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
                 f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
     if ch:

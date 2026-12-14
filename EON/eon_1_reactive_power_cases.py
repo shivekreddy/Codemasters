@@ -9,9 +9,10 @@
 # meets the PPM requirements (3.1) and 4.2.8 applies to type B, C and D
 # (Table 1), in generation AND consumption mode (4.1). Every case and point is
 # therefore also run CHARGING (P = -P, same U, same Q requirement and
-# footnote; ids C07-CH, study cases "EON CH ..."), and Pmax is the highest
-# value at which every case passes in both modes. The ESM type follows from
-# Pmax only (type D: Pmax >= 60 MW), not from the connection voltage.
+# footnote; ids C07-CH, study cases "EON CH ..."). Pmax is searched on the
+# discharging cases; the charging cases are run at that Pmax and reported.
+# The ESM type follows from Pmax only (type D: Pmax >= 60 MW), not from the
+# connection voltage.
 #
 # Method as the DNV reactive power capability memos (e.g. Ridderkerk PV,
 # Rev D, Table 4-1): setpoints of the P and Q controllers at the POC and the
@@ -28,9 +29,10 @@
 # "EON Pmax search"; the limiting case and limit are printed. With a value in
 # plant.pmax_mw that value is used and checked.
 #
-# STEP 2, at that Pmax, per case (reference case N, the RfG case table with
-# case 13 as 13A Q = 0 and 13B Q max lagging; optional six-point procedure
-# and capability sweeps) the script
+# STEP 2, at that Pmax, per case (reference case 00, the RfG case table,
+# case 13 once at Q = 0 (no Q requirement; split_case_13: true gives the old
+# 13A / 13B), Points 1-4 of the six-point procedure, optional capability
+# sweeps) the script
 #   * copies the base case into Study Cases\EON_<timestamp>\ with its own
 #     operational scenario (a copy of the base case's), so every case can be
 #     opened and checked in PowerFactory;
@@ -696,8 +698,10 @@ class Plant:
         pass is Pmax.
         """
         ps = self.cfg.get("pmax_search") or {}
-        rfg_cases = [c for c in rfg_cases       # reference case (and its charging copy): not an RfG case
-                     if c["id"] not in ("N", "N" + ec.CHARGING_SUFFIX)]
+        # discharging RfG cases only: the reference case 00 is not an RfG case,
+        # and the charging cases are run at the Pmax found (not searched)
+        rfg_cases = [c for c in rfg_cases if c["id"] != ec.REFERENCE_ID
+                     and ec.mode_of(c) == "discharging"]
         hi = ps.get("max_mw") or self.unit_rating_mw()
         if not hi:
             raise RuntimeError("Upper bound for the Pmax search unknown: set "
@@ -862,7 +866,7 @@ def _run(app):
                 app.PrintWarn(f"    model summary not read: {exc}")
             if pl.pmax is None:
                 app.PrintPlain("\n  Step 1: Pmax search (highest Pmax at which every RfG case passes"
-                               + (", discharging and charging)" if charging else ")"))
+                               + (", discharging; charging is run at that Pmax)" if charging else ")"))
                 pmax, limiting, log, note = pl.search_pmax(
                     [c for c in cases if c["group"] == "rfg"], app.PrintPlain)
         finally:

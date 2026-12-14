@@ -26,7 +26,8 @@ Modules compliance verification" (ESMCVD) v2.0.
   - a footnote reduction lowers |P|, e.g. to -94.4 % (footnote 1: not below -93 %);
   - before the cases, eon_1 checks that P at the POC follows a negative setpoint, and stops if
     the storage units cannot take negative P;
-  - Pmax is the highest value at which every case passes in **both** modes;
+  - Pmax is searched on the **discharging** cases only; the charging cases are run at that
+    Pmax and reported (pass or fail);
   - set `reactive_power.charging: false` to switch this off.
 - **Output:** eon_2 lists both modes in one workbook. eon_4 and eon_5 write the discharging
   figures and tables as before, and the charging ones to a `Charging` subfolder:
@@ -109,7 +110,7 @@ Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to det
 | Group | Cases | Purpose |
 |---|---|---|
 | RfG cases | 13 for a PPM type B, C, D < 300 kV (12 for a PPM type D ≥ 300 kV) | The case table of §4.2.8 "Additional simulations for PPM and OPPM". |
-| Six-point | Low / medium / high P × max leading / lagging | The §4.2.8 procedure. Set the P values to the site test points (`six_point_p`). |
+| Points 1-4 | P 0.10 and 0.30 × Q ±0.33 (ids P1-P4) | The §4.2.8 six-point procedure (`six_point_p: [0.10, 0.30, null]`, `six_point_q: 0.33`). Points 5 and 6 (high P) are covered by cases 1 and 2. |
 | Sweeps | P-Q at 1.0 pu, U-Q at Pmax | The capability line in the report figures: per point, the highest Q in each direction with every inverter limit held (bisection on the Q requested, up to `sweep_q_request`). |
 
 - Q sign: positive is lagging (supplied), negative is leading (absorbed), as in the compliance document.
@@ -130,11 +131,18 @@ A case **fulfils the requirement** when:
 - every inverter stays within its terminal voltage band (`inverter_u_range_pu`, e.g. 0.85-1.10 pu for the SUN2000-115KTL) and current limit (`inverter_imax_pu`).
 
 The cases are:
-- the reference case N (U 1.0, P 100 %, Q 0);
+- the reference case 00 (U 1.0, P 100 %, Q 0; id C00);
 - the RfG case table;
-- case 13, run twice: 13A (Q = 0) and 13B (Q max lagging).
+- case 13 once, at Q = 0: it has no reactive power requirement (`split_case_13: false`; the
+  old 13B at maximum lagging Q must not be used, it could set Pmax).
 
-The six-point procedure and the capability sweeps are optional (`six_point`, `sweeps`).
+Points 1-4 and the capability sweeps can be switched off (`six_point`, `sweeps`). Points 1-4
+are not part of the Pmax search; they run at the Pmax found.
+
+eon_2 also writes `results.json` next to the workbook: Pmax, the limiting case, whether every
+case and point passes, and per mode (`dis`, `chg`) and case (`00`-`13`, `P1`-`P4`) the values at
+the connection point (U, U_kV, P, Q, P_pct, Q_pct, Qreq, reduced, pass) and at the converters
+(Vmax, Vmin, I, S).
 With `case_capability: true`, each case also records the Q range reachable at its
 voltage and P with every inverter limit held (about 16 extra load flows per case), shown
 as the capability bar in the case plots.
@@ -162,7 +170,7 @@ P and the Q requirement both scale with Pmax, so the script bisects:
   is refined to `tol_mw`. Failing values below the result are printed and noted in the workbook.
   `scan_above_mw: 0` switches the scan off (each step is one run of every RfG case).
 
-The search runs in a scratch case, "EON Pmax search". The reference case N is not part of the search.
+The search runs in a scratch case, "EON Pmax search". The reference case 00, Points 1-4 and the charging cases are not part of the search.
 
 The result is printed with the **limiting case and limit**, for example
 `C07 (U 1.100, P 100 %, zero): inverter Umax 1.101 pu > 1.1`. The workbook shows it too, plus a

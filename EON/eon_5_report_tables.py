@@ -53,8 +53,10 @@ REMARK = {"max_lagging": "Maximum lagging (Q supplied)",
 # ==============================================================================
 
 def case_no(cid):
-    """'C07' -> '7', 'C13A' -> '13A', 'N' and 'S1' unchanged."""
-    return cid[1:].lstrip("0") if cid.startswith("C") and cid[1:2].isdigit() else cid
+    """'C07' -> '7', 'C13A' -> '13A', 'C00' -> '00', 'P1' unchanged."""
+    if cid.startswith("C") and cid[1:2].isdigit():
+        return cid[1:].lstrip("0") or "00"          # C00: reference case 00
+    return cid
 
 
 def natural(name):
@@ -84,7 +86,7 @@ def q_text_pu(r):
         return f"+20 % to +{q * 100:.0f} % of Pmax"
     if m == "none_lagging":
         return "No requirement (maximum lagging simulated)"
-    return "No requirement" + (" (Q 0 simulated)" if r["id"].endswith("A") else "")
+    return "No requirement (Q 0 simulated)"
 
 
 def q_text_mvar(r, pmax):
@@ -306,7 +308,7 @@ def draft_text(rows, man, loading=None):
     pmax = float(man["plant"]["pmax_mw"])
     m = man.get("model") or {}
     rp = man.get("reactive_power", {})
-    rfg = [r for r in rows if r["group"] == "rfg" and r["id"] != "N"]
+    rfg = [r for r in rows if r["group"] == "rfg" and r["id"] != e2.ec.REFERENCE_ID]
     ev = {r["id"]: e2.evaluate(r, man) for r in rows}
     out = ["DRAFT TEXT generated from the simulation results: check and edit before use.", ""]
 
@@ -353,7 +355,8 @@ def draft_text(rows, man, loading=None):
     pm = man.get("pmax") or {}
     if pm.get("mode") == "determined":
         s += (" Pmax is the highest value at which every case passes"
-              + (" in discharging and in charging mode" if man.get("charging") else "")
+              + (" in discharging mode (the charging cases are run at this Pmax)"
+                 if man.get("charging") else "")
               + (f" (search step {pm['tol_mw']:.3g} MW)" if pm.get("tol_mw") else "") + ".")
         if pm.get("limiting_case"):
             lim = str(pm["limiting_case"])

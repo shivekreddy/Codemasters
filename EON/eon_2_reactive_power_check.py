@@ -28,6 +28,7 @@ import csv
 import json
 import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -307,7 +308,8 @@ def pmax_text(man: dict) -> str:
         lim = pm.get("limiting_case")
         tol, ff = pm.get("tol_mw"), pm.get("first_fail_mw")
         txt = (f"Pmax {p:.3f} MW DETERMINED: the highest Pmax at which every RfG case passes"
-               + (" (discharging and charging)" if man.get("charging") else "")
+               + (" (discharging; the charging cases are run at this Pmax)"
+                  if man.get("charging") else "")
                + (f" (search step {tol:.4g} MW)" if tol else "")
                + (f"; bracket: last pass {pm.get('last_pass_mw', p):.3f} MW, first fail {ff:.3f} MW"
                   if ff is not None else "")
@@ -435,6 +437,61 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
     wb.save(out)
 
 
+def result_key(cid: str) -> str:
+    """Key in results.json: 'C07' / 'C07-CH' -> '07', 'C00' -> '00', 'P1' -> 'P1'."""
+    cid = str(cid)
+    if cid.endswith(ec.CHARGING_SUFFIX):
+        cid = cid[:-len(ec.CHARGING_SUFFIX)]
+    m = re.match(r"C(\d+)(.*)$", cid)
+    return f"{int(m.group(1)):02d}{m.group(2)}" if m else cid
+
+
+def _rnd(x, n):
+    return None if x is None else round(float(x), n)
+
+
+def build_results(rows: list[dict], man: dict) -> dict:
+    """
+    results.json: Pmax, the limiting case, whether every case and point passes
+    (both modes), and per mode ('dis' discharging, 'chg' charging) and case:
+      cp   at the connection point: U [pu], U_kV, P [MW], Q [Mvar], P_pct and
+           Q_pct [% of Pmax], Qreq (the requirement as text), reduced (P
+           reduced under a footnote), pass
+      conv at the converters: Vmax, Vmin [pu], I, S [pu of the rating], the
+           converter with the highest current, and the flags of the case
+    """
+    pmax = float(man["plant"]["pmax_mw"])
+    kv = man["plant"].get("poc_voltage_kv")
+    pm = man.get("pmax") or {}
+    lim = str(pm.get("limiting_case") or "")
+    out = {"pmax_mw": round(pmax, 3), "pmax_mode": pm.get("mode", "given"),
+           "limiting_case": result_key(lim.split()[0]) if lim else None,
+           "limiting_text": lim or None, "esm_type": pm.get("esm_type"),
+           "poc_voltage_kv": kv, "case_table": man.get("case_table"),
+           "confirmed": True, "cp": {"dis": {}, "chg": {}}, "conv": {"dis": {}, "chg": {}}}
+    for r in [r for r in rows if r["group"] in ("rfg", "six")]:
+        e = evaluate(r, man)
+        md = "chg" if r.get("mode") == "charging" else "dis"
+        k = result_key(r["id"])
+        conv = r["converged"] and r.get("p_poc_mw") is not None
+        if e["result"] != "PASS":
+            out["confirmed"] = False
+        out["cp"][md][k] = {
+            "U": _rnd(r.get("u_poc"), 4) if conv else None,
+            "U_kV": _rnd(r["u_poc"] * float(kv), 2) if conv and kv else None,
+            "P": _rnd(r.get("p_poc_mw"), 3) if conv else None,
+            "Q": _rnd(r.get("q_poc_mvar"), 3) if conv else None,
+            "P_pct": _rnd(r["p_poc_mw"] / pmax * 100, 2) if conv else None,
+            "Q_pct": _rnd(r["q_poc_mvar"] / pmax * 100, 2) if conv else None,
+            "Qreq": e["q_text"], "reduced": bool(r.get("p_reduced")),
+            "pass": e["result"] == "PASS"}
+        out["conv"][md][k] = {
+            "Vmax": _rnd(r.get("unit_u_max_pu"), 4), "Vmin": _rnd(r.get("unit_u_min_pu"), 4),
+            "I": _rnd(r.get("unit_imax_pu"), 4), "S": _rnd(r.get("unit_smax_pu"), 4),
+            "I_unit": r.get("unit_imax_name") or None, "flags": e["flags"]}
+    return out
+
+
 def run(folder: str, out: str | None = None) -> int:
     if not os.path.isfile(os.path.join(folder, "eon_cases.csv")):
         _warn(f"No eon_cases.csv in {folder} (run eon_1_reactive_power_cases.py first).")
@@ -443,11 +500,15 @@ def run(folder: str, out: str | None = None) -> int:
     out = out or os.path.join(folder, "eon_reactive_power.xlsx")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     write_excel(rows, man, out)
+    res = build_results(rows, man)
+    js = os.path.join(os.path.dirname(os.path.abspath(out)), "results.json")
+    with open(js, "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=2)
     for r in [r for r in rows if r["group"] in ("rfg", "six")]:
         e = evaluate(r, man)
         _say(f"   {r['id']:7s} {e['result']:5s} " + " | ".join(e["flags"]))
     _say(pmax_text(man))
-    _say(f"\nWritten: {out}")
+    _say(f"\nWritten: {out}\nWritten: {js}")
     return 0
 
 

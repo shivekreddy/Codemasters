@@ -51,9 +51,10 @@ def case_title(sc_name, cases):
     c = next((c for c in cases if c.get("name") == sc_name), None)
     if c is None:
         return sc_name
-    if c["id"] == "N":
-        return "Reference case N: U 1.00 pu, P 100 % Pmax, Q 0"
-    cid = c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
+    if c["id"] in ("C00", "C00-CH"):
+        return (f"Reference case 00{' (charging)' if c['id'].endswith('-CH') else ''}: "
+                f"U 1.00 pu, P {c['p'] * 100:.0f} % Pmax, Q 0")
+    cid = ec.case_label(c["id"])
     return (f"Case {cid}: U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
             f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
 
@@ -62,7 +63,7 @@ def case_short(sc_name, cases):
     c = next((c for c in cases if c.get("name") == sc_name), None)
     if c is None:
         return sc_name[:28]
-    return c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
+    return ec.case_label(c["id"])
 
 
 def write_csv(results, path):

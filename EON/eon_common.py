@@ -78,6 +78,7 @@ def case_table_name(cfg: dict, req: dict) -> str:
 # ELECTRICITY STORAGE MODULE (ESM)
 # ==============================================================================
 CHARGING_SUFFIX = "-CH"          # case id of the charging copy, e.g. C07-CH
+REFERENCE_ID = "C00"             # reference case 00 (U 1.0, P 100 %, Q 0): not an RfG case
 
 
 def is_esm(cfg: dict) -> bool:
@@ -98,6 +99,16 @@ def esm_type(pmax_mw: float) -> str:
     110 kV or above makes it type D)."""
     p = float(pmax_mw)
     return "D" if p >= 60.0 else "C" if p >= 50.0 else "B" if p >= 1.0 else "A"
+
+
+def case_label(cid: str) -> str:
+    """Case number for text: 'C07' -> '7', 'C13A' -> '13A', 'C00' -> '00',
+    'C07-CH' -> '7-CH', 'P1' -> 'P1'."""
+    m = re.match(r"C(\d+)(.*)$", str(cid))
+    if not m:
+        return str(cid)
+    n = int(m.group(1))
+    return (str(n) if n else "00") + m.group(2)
 
 
 def mode_of(case: dict) -> str:
@@ -155,7 +166,7 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     """
     Every load flow case of the study, in run order:
       group "rfg"   the case table of the grid code (13 cases for PPM < 300 kV),
-                    with reactive_power.reference_case a reference case "N"
+                    with reactive_power.reference_case a reference case 00 (id C00)
                     (U 1.0, P 100 %, Q 0) first, and with split_case_13 the
                     "no requirement" case run twice: A with Q = 0, B with
                     maximum lagging Q (as in the DNV memos)
@@ -180,7 +191,8 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
 
     rows = list(req["case_tables"][table])
     if rp.get("reference_case", True):
-        rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None, "id": "N"}] + rows
+        rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None,
+                 "id": REFERENCE_ID}] + rows
     kv = cfg["plant"].get("poc_voltage_kv")
     for row in rows:
         u, p, mode, fn = float(row["u"]), float(row["p"]), row["q"], row.get("footnote")
@@ -205,17 +217,22 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
         rp_six = rp.get("six_point_p", [0.15, 0.40, 0.80])
     u6 = float(rp.get("six_point_u", 1.0))
     labels = ("low", "medium", "high")
+    q6 = rp.get("six_point_q")          # e.g. 0.33: Q requested at the points (else the profile)
     for k, p in enumerate(rp_six):
+        if p is None:
+            continue                    # e.g. high P: covered by cases 1 and 2 (Points 5, 6)
         lo, hi = req["six_point_ranges"][labels[k]]
         if not lo - 1e-9 <= float(p) <= hi + 1e-9:
             raise RuntimeError(f"six_point_p {p} is outside the {labels[k]} range "
                                f"{lo}-{hi} pu of the six-point procedure.")
         for j, mode in enumerate(("max_leading", "max_lagging")):
             n = 2 * k + j + 1
-            out.append({"id": f"S{n}", "group": "six", "case": n,
-                        "name": f"EON S{n} U{u6:.3f} P{float(p) * 100:.0f} {mode}",
+            qt = (q_target(mode, u6, float(p)) if q6 is None
+                  else (1.0 if mode == "max_lagging" else -1.0) * float(q6))
+            out.append({"id": f"P{n}", "group": "six", "case": n,
+                        "name": f"EON P{n} U{u6:.3f} P{float(p) * 100:.0f} {mode}",
                         "u": u6, "p": float(p), "q_mode": mode,
-                        "q_target": q_target(mode, u6, float(p)), "footnote": None,
+                        "q_target": qt, "footnote": None,
                         "p_reduction_allowed": False, "p_min": None})
     for c in out:
         c["mode"] = "discharging"
