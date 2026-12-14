@@ -140,7 +140,10 @@ The cases are:
   so it can set Pmax;
 - case 11 (0.90 pu) at 100 % P (`case11_full_p: true`): no P reduction; the lagging Q is raised
   as far as it goes without a limit (up to the profile, 0.33 Pmax) and the case passes when that
-  Q is at least 0.20 Pmax. The footnote label stays in the tables.
+  Q is at least 0.20 Pmax. If Q at 100 % P stays below 0.20 Pmax, footnote 2 applies: |P| is
+  reduced (no floor; a warning below 0.50 Pmax) until Q = 0.20 Pmax is delivered with every
+  converter at S and I <= 1.0 pu, and the case passes with P reported as reduced under
+  footnote 2. Both modes. Case 11 therefore does not set Pmax.
 
 Points 1-4 and the capability sweeps can be switched off (`six_point`, `sweeps`). Points 1-4
 are not part of the Pmax search; they run at the Pmax found.

@@ -508,6 +508,34 @@ class Plant:
                           f"({best_q:.3f} Pmax) at {p * 100:.0f} % P, no P reduction "
                           f"(required >= 0.20 Pmax)")
 
+    def reduce_p_footnote2(self, case):
+        """Case 11 when Q at 100 % P stays below 0.20 Pmax: footnote 2 (Art.
+        3.19 sub 3, P reduced as much as technically necessary, no floor).
+        Bisection on |P| between 0 and the case P for the highest P at which
+        Q = 0.20 Pmax is delivered with every converter within its limits
+        (S, I, terminal voltage). Returns (results, load flows, flag text)."""
+        c2 = dict(case, q_mode="max_lagging", q_target=0.2)
+        lo, hi = 0.0, case["p"]
+        r_lo, steps = self.run_point(c2, lo), 1
+        if not self.acceptable(c2, r_lo):
+            return r_lo, steps, ("Q 0.20 Pmax not reached even at P 0 (footnote 2)")
+        best = lo
+        for _ in range(max(int(self.rp.get("p_search_iter", 8)), 10)):
+            mid = 0.5 * (lo + hi)
+            r_mid = self.run_point(c2, mid)
+            steps += 1
+            if self.acceptable(c2, r_mid):
+                lo = best = mid
+            else:
+                hi = mid
+        r = self.run_point(c2, best)                  # leave the case at the result
+        steps += 1
+        flag = f"P reduced to {best * 100:.1f} % Pmax at Q 0.20 Pmax (footnote 2)"
+        if abs(best) < 0.5:
+            flag += " WARNING: |P| below 50 % Pmax"
+            getattr(self.app, "PrintWarn", self.app.PrintPlain)(f"    {case['id']}: {flag}")
+        return r, steps, flag
+
     def run_case(self, case):
         """
         One case. With a footnote that allows a P reduction: if the case does
@@ -516,20 +544,26 @@ class Plant:
         """
         r = self.run_point(case, case["p"])
         flags, steps = [], 0
-        if (case["q_mode"] == "min_0.2_lagging" and not case["p_reduction_allowed"]
-                and self.limit_reached(case, case["p"], r) is not None):
-            # case11_full_p: P stays at 100 %; the highest lagging Q between
-            # 0.20 Pmax and the profile Q at which no limit is reached
-            r, steps, q_flag = self.max_q_full_p(case)
-            flags.append(q_flag)
-        elif (case["q_mode"] == "min_0.2_lagging" and not case["p_reduction_allowed"]
-              and r.get("converged") and r.get("q_poc_mvar") is not None
-              and r["q_poc_mvar"] < case["q_target"] * self.pmax
-              - float(self.rp.get("q_tol_mvar", 0.01))):
-            # Q held below the request by the plant itself (no limit reached)
-            flags.append(f"Q limited to {r['q_poc_mvar']:.3f} Mvar "
-                         f"({r['q_poc_mvar'] / self.pmax:.3f} Pmax) at {case['p'] * 100:.0f} % P, "
-                         "no P reduction (required >= 0.20 Pmax)")
+        if case["q_mode"] == "min_0.2_lagging" and not case["p_reduction_allowed"]:
+            # case11_full_p: P at 100 % first, with the highest lagging Q between
+            # 0.20 Pmax and the profile Q at which no converter limit is reached
+            q_flag = None
+            if self.limit_reached(case, case["p"], r) is not None:
+                r, steps, q_flag = self.max_q_full_p(case)
+            elif (r.get("converged") and r.get("q_poc_mvar") is not None
+                  and r["q_poc_mvar"] < case["q_target"] * self.pmax
+                  - float(self.rp.get("q_tol_mvar", 0.01))):
+                # Q held below the request by the plant itself (no limit reached)
+                q_flag = (f"Q limited to {r['q_poc_mvar']:.3f} Mvar "
+                          f"({r['q_poc_mvar'] / self.pmax:.3f} Pmax) at {case['p'] * 100:.0f} % P, "
+                          "no P reduction (required >= 0.20 Pmax)")
+            if not self.acceptable(case, r):
+                # Q < 0.20 Pmax at 100 % P: footnote 2, |P| reduced until Q = 0.20 Pmax
+                r, n, fn_flag = self.reduce_p_footnote2(case)
+                steps += n
+                flags.append(fn_flag)
+            elif q_flag:
+                flags.append(q_flag)
         if case["p_reduction_allowed"] and not self.acceptable(case, r):
             sgn = -1.0 if case["p"] < 0 else 1.0          # charging: P negative, |P| reduced
             lo = (case["p_min"] if case["p_min"] is not None

@@ -159,6 +159,8 @@ def evaluate(r: dict, man: dict) -> dict:
                        and abs(p) <= abs(p_req) + ptol)
         flags.append(f"P reduced to {p / pmax * 100:.1f} % Pmax, allowed by footnote "
                      f"{r['footnote']}" + (f" (down to {pmin * 100:.0f} %)" if pmin else ""))
+        if "below 50 % Pmax" in str(r.get("flags") or ""):
+            flags.append("WARNING: |P| below 50 % Pmax (footnote 2, no floor)")
     else:
         checks["P"] = abs(p - p_req) <= ptol
     if r.get("p_setpoint_mw") is not None and abs(p - r["p_setpoint_mw"]) > ptol:

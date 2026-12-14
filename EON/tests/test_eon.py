@@ -1247,10 +1247,28 @@ def test_case_11_full_p_highest_q(monkeypatch):
     assert 0.2 * PMAX <= r["q_poc_mvar"] <= q_lim + 1e-6
     assert r["q_poc_mvar"] == pytest.approx(q_lim, abs=0.002 * PMAX)
     assert "Q limited to" in r["flags"] and pl.acceptable(case, r)
-    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.01 * PMAX)   # 0.1418 Pmax < 0.20
+    # S 1.01 Pmax: Q at P 100 % only 0.1418 Pmax < 0.20 -> footnote 2, P down to
+    # sqrt(1.01^2 - 0.2^2) = 0.990 Pmax at Q 0.20 Pmax, and the case passes
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.01 * PMAX)
     pl = plant(ns, FakeNoQCap())
     r = pl.run_case(case)
-    assert not pl.acceptable(case, r) and "Q 0.20 Pmax not reached" in r["flags"]
+    p_exp = math.sqrt(1.01 ** 2 - 0.2 ** 2)
+    assert pl.acceptable(case, r) and r["p_reduced"]
+    assert p_exp - 0.002 <= r["p_final_pu"] <= p_exp + 1e-9
+    assert r["q_poc_mvar"] == pytest.approx(0.2 * PMAX, abs=0.01)
+    assert "(footnote 2)" in r["flags"] and "WARNING" not in r["flags"]
+    assert r["unit_imax_pu"] <= 1.0 + 1e-6
+    # S 0.5 Pmax: P 0.458 Pmax at Q 0.20 -> passes, with a warning below 50 %
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.5 * PMAX)
+    pl = plant(ns, FakeNoQCap())
+    r = pl.run_case(case)
+    assert pl.acceptable(case, r) and abs(r["p_final_pu"] - math.sqrt(0.25 - 0.04)) < 0.002
+    assert "WARNING: |P| below 50 % Pmax" in r["flags"]
+    # S 0.15 Pmax: Q 0.20 Pmax impossible even at P 0 -> fails
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.15 * PMAX)
+    pl = plant(ns, FakeNoQCap())
+    r = pl.run_case(case)
+    assert not pl.acceptable(case, r) and "not reached even at P 0" in r["flags"]
     # charging copy: P -100 %, same Q
     ch = dict(case, p=-1.0, mode="charging", id="C11-CH")
     monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
@@ -1258,6 +1276,13 @@ def test_case_11_full_p_highest_q(monkeypatch):
     pl.orientation = -1                       # as found by check_controls
     r = pl.run_case(ch)
     assert r["p_poc_mw"] == pytest.approx(-PMAX) and pl.acceptable(ch, r)
+    # charging with footnote 2: |P| reduced, P stays negative
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.01 * PMAX)
+    pl = plant(ns, FakeNoQCap())
+    pl.orientation = -1
+    r = pl.run_case(ch)
+    assert pl.acceptable(ch, r) and r["p_reduced"] and -p_exp - 1e-9 <= r["p_final_pu"] <= -p_exp + 0.002
+    assert r["p_poc_mw"] < 0 and "(footnote 2)" in r["flags"]
 
 
 def test_fmt_pmax_round_down():

@@ -131,8 +131,10 @@ reactive_power:
   footnote_095:    "1"
   # Case 11 (0.90 pu, Q >= 0.20 Pmax lagging): true = run at 100 % P with the
   # highest lagging Q reached without a P reduction (up to the profile, 0.33);
-  # it passes when that Q is at least 0.20 Pmax. false = P reduced (footnote 2)
-  # until the profile Q is delivered
+  # it passes when that Q is at least 0.20 Pmax. If Q stays below 0.20 Pmax
+  # (S and I <= 1.0 pu at every converter), footnote 2: |P| reduced (no floor,
+  # warning below 0.50 Pmax) until Q = 0.20 Pmax is delivered, and the case
+  # passes. false = P reduced (footnote 2) until the profile Q is delivered
   case11_full_p:   true
   # ESM: every case and point also in consumption mode (charging, P = -P, same
   # U, Q requirement and footnotes; ESMCVD 2.0 4.1: the requirements apply in
