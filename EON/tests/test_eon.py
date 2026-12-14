@@ -1169,3 +1169,100 @@ def test_results_json(tmp_path):
     rows, man = e2.load_run(folder)
     assert res["confirmed"] == all(e2.evaluate(r, man)["result"] == "PASS"
                                    for r in rows if r["group"] in ("rfg", "six"))
+
+
+# ==============================================================================
+# Rev 1 review: case 09 floor 93 % (footnote_095), case 11 at 100 % P, Pmax 0.1 MW
+# ==============================================================================
+
+def test_footnote_095_sets_case_9_and_10_to_footnote_1():
+    c = esm_cfg()
+    by = {x["case"]: x for x in ec.case_list(c, REQ, "ppm_lt_300kV") if x["group"] == "rfg"
+          and x["mode"] == "discharging"}
+    assert by[9]["footnote"] == "2" and by[9]["p_min"] is None     # table as it was
+    c["reactive_power"]["footnote_095"] = "1"
+    rows = ec.case_list(c, REQ, "ppm_lt_300kV")
+    by = {x["case"]: x for x in rows if x["group"] == "rfg" and x["mode"] == "discharging"}
+    for n in (9, 10):
+        assert by[n]["footnote"] == "1" and by[n]["p_min"] == 0.93 and by[n]["p_reduction_allowed"]
+    assert by[11]["footnote"] == "2" and by[12]["footnote"] == "2"  # 0.90 pu: unchanged
+    ch = {x["case"]: x for x in rows if x["group"] == "rfg" and x["mode"] == "charging"}
+    assert ch[9]["footnote"] == "1" and ch[9]["p_min"] == -0.93
+
+
+def test_shipped_config_case_9_floor_and_case_11_full_p():
+    cfg_s, req, table = ec.load_config(os.path.join(EON, "eon_1_reactive_power_cases.py"))
+    by = {x["id"]: x for x in ec.case_list(cfg_s, req, table)}
+    assert by["C09"]["footnote"] == "1" and by["C09"]["p_min"] == 0.93
+    assert by["C09-CH"]["p_min"] == -0.93
+    for k in ("C11", "C11-CH"):
+        assert by[k]["q_mode"] == "min_0.2_lagging" and not by[k]["p_reduction_allowed"]
+        assert by[k]["p_min"] is None and by[k]["footnote"] == "2"     # label kept
+    assert cfg_s["pmax_search"]["round_down_mw"] == 0.1
+
+
+def test_case_9_footnote_1_fails_below_93_pct(monkeypatch):
+    # P = 1.0 and Q = 0.33 at 0.95 pu need S = 1.053 Pmax; with S = 1.0 Pmax the
+    # highest P is 0.944 (passes the 93 % floor), with S = 0.98 Pmax 0.923 (fails)
+    c = cfg()
+    c["reactive_power"]["footnote_095"] = "1"
+    case = {x["case"]: x for x in ec.case_list(c, REQ, "ppm_lt_300kV") if x["group"] == "rfg"}[9]
+    ns = load_eon1()
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.0 * PMAX)
+    app = FakePF(); pl = plant(ns, app)
+    r = pl.run_case(case)
+    assert r["p_reduced"] and 0.93 <= r["p_final_pu"] < 0.95 and pl.acceptable(case, r)
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.98 * PMAX)
+    app = FakePF(); pl = plant(ns, app)
+    r = pl.run_case(case)
+    assert not pl.acceptable(case, r) and "not met even at the lowest P" in r["flags"]
+
+
+class FakeNoQCap(FakePF):
+    """Q follows the setpoint beyond the rating: the converter loading (S / Sr)
+    goes above 100 %, as a current limit in PowerFactory."""
+    def solve(self):
+        global SMAX
+        old, SMAX = SMAX, 1e9
+        try:
+            super().solve()
+        finally:
+            SMAX = old
+        p, q = self.inv.res["m:Psum:bus1"], self.inv.res["m:Qsum:bus1"]
+        self.inv.res["c:loading"] = math.hypot(p, q) / SMAX * 100.0
+        return 0
+
+
+def test_case_11_full_p_highest_q(monkeypatch):
+    c = cfg()
+    c["reactive_power"]["case11_full_p"] = True
+    case = {x["case"]: x for x in ec.case_list(c, REQ, "ppm_lt_300kV") if x["group"] == "rfg"}[11]
+    assert not case["p_reduction_allowed"]
+    ns = load_eon1()
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)   # Q at P 1.0: 0.2468 Pmax
+    pl = plant(ns, FakeNoQCap())
+    r = pl.run_case(case)
+    q_lim = math.sqrt(1.03 ** 2 - 1.0) * PMAX
+    assert not r["p_reduced"] and r["p_poc_mw"] == pytest.approx(PMAX)
+    assert 0.2 * PMAX <= r["q_poc_mvar"] <= q_lim + 1e-6
+    assert r["q_poc_mvar"] == pytest.approx(q_lim, abs=0.002 * PMAX)
+    assert "Q limited to" in r["flags"] and pl.acceptable(case, r)
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.01 * PMAX)   # 0.1418 Pmax < 0.20
+    pl = plant(ns, FakeNoQCap())
+    r = pl.run_case(case)
+    assert not pl.acceptable(case, r) and "Q 0.20 Pmax not reached" in r["flags"]
+    # charging copy: P -100 %, same Q
+    ch = dict(case, p=-1.0, mode="charging", id="C11-CH")
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 1.03 * PMAX)
+    pl = plant(ns, FakeNoQCap())
+    pl.orientation = -1                       # as found by check_controls
+    r = pl.run_case(ch)
+    assert r["p_poc_mw"] == pytest.approx(-PMAX) and pl.acceptable(ch, r)
+
+
+def test_fmt_pmax_round_down():
+    assert ec.fmt_pmax(229.8, 0.1) == "229.8" and ec.fmt_pmax(229.892) == "229.892"
+    man = {"plant": {"pmax_mw": 228.4}, "pmax": {"round_down_mw": 0.1}}
+    assert ec.pmax_str(man) == "228.4"
+    assert math.floor(229.892 / 0.1 + 1e-9) * 0.1 == pytest.approx(229.8)
+    assert round(math.floor(229.9 / 0.1 + 1e-9) * 0.1, 6) == 229.9      # exact: not lowered

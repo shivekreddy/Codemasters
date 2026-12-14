@@ -538,7 +538,7 @@ def case_caption(r, man):
 def overview_captions(man, has_cap_uq, has_cap_pq, has_inv=True):
     pmax = float(man["plant"]["pmax_mw"])
     cap = " and plant capability with every inverter limit held" if has_cap_uq else ""
-    uq = (f"U-Q/Pmax at maximum capacity (Pmax = {pmax:.2f} MW): requirement, simulated cases{cap}. "
+    uq = (f"U-Q/Pmax at maximum capacity (Pmax = {e2.ec.pmax_str(man)} MW): requirement, simulated cases{cap}. "
           "Cases with a footnote are shown at the reduced P they reached.")
     pq = ("P-Q/Pmax at U = 1.00 pu: requirement, simulated cases 1-5"
           + (" and plant capability." if has_cap_pq else ".")

@@ -209,7 +209,6 @@ def table_taps(rows):
 
 def table_plant(man):
     m = man.get("model") or {}
-    pm = float(man["plant"]["pmax_mw"])
     rp = man.get("reactive_power", {})
     rows = [["Connection point voltage", f"{man['plant'].get('poc_voltage_kv')} kV"],
             (["Module and type",
@@ -220,7 +219,7 @@ def table_plant(man):
              ["RfG type / module", f"Type {man['plant'].get('module_type', '-')}, "
                                    f"{str(man['plant'].get('module', 'ppm')).upper()}"]),
             ["Pmax at the connection point",
-             f"{pm:.2f} MW ({'determined' if (man.get('pmax') or {}).get('mode') == 'determined' else 'given'})"]]
+             f"{e2.ec.pmax_str(man)} MW ({'determined' if (man.get('pmax') or {}).get('mode') == 'determined' else 'given'})"]]
     if m.get("installed_mva"):
         rows.append(["Installed inverter capacity", f"{m['installed_mva']:.2f} MVA"])
     for x in m.get("inverters") or []:
@@ -344,12 +343,12 @@ def draft_text(rows, man, loading=None):
 
     fails = [r for r in rfg if ev[r["id"]]["result"] != "PASS"]
     if not fails:
-        s = (f"All {len(rfg)} cases fulfil the requirement with Pmax = {pmax:.2f} MW at the "
+        s = (f"All {len(rfg)} cases fulfil the requirement with Pmax = {e2.ec.pmax_str(man)} MW at the "
              "connection point, with every inverter within its voltage, current and apparent "
              "power limits.")
     else:
         s = (f"{len(fails)} of {len(rfg)} cases do not fulfil the requirement at Pmax = "
-             f"{pmax:.2f} MW: " + "; ".join(f"case {case_no(r['id'])} ("
+             f"{e2.ec.pmax_str(man)} MW: " + "; ".join(f"case {case_no(r['id'])} ("
                                              + ", ".join(ev[r["id"]]["flags"]) + ")" for r in fails)
              + ".")
     pm = man.get("pmax") or {}
@@ -357,7 +356,9 @@ def draft_text(rows, man, loading=None):
         s += (" Pmax is the highest value at which every case passes"
               + (" in discharging mode (the charging cases are run at this Pmax)"
                  if man.get("charging") else "")
-              + (f" (search step {pm['tol_mw']:.3g} MW)" if pm.get("tol_mw") else "") + ".")
+              + (f" (search step {pm['tol_mw']:.3g} MW)" if pm.get("tol_mw") else "")
+              + (f", rounded down to {pm['round_down_mw']:g} MW" if pm.get("round_down_mw") else "")
+              + ".")
         if pm.get("limiting_case"):
             lim = str(pm["limiting_case"])
             s += f" Just above it case {case_no(lim.split()[0])} fails ({lim.split(': ', 1)[-1]})."
@@ -378,6 +379,13 @@ def draft_text(rows, man, loading=None):
              + ").")
     else:
         s = "No reduction of active power was needed in any case."
+    q11 = [r for r in rfg if r.get("q_mode") == "min_0.2_lagging" and not r.get("p_reduced")
+           and r.get("q_poc_mvar") is not None and "Q limited" in str(r.get("flags") or "")]
+    for r in q11:
+        s += (f" Case {case_no(r['id'])} is run at {abs(r['p_target']) * 100:.0f} % of Pmax "
+              f"without a reduction of active power; the highest lagging reactive power "
+              f"reached is {r['q_poc_mvar']:.1f} Mvar ({r['q_poc_mvar'] / pmax:.3f} Pmax), "
+              f"above the required {0.2 * pmax:.1f} Mvar (0.20 Pmax).")
     out += [s, ""]
 
     conv = [r for r in rfg if r["converged"] and r.get("unit_u_max_pu") is not None]

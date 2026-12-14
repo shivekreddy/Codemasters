@@ -11,6 +11,7 @@ they are tested in EON\\tests.
 from __future__ import annotations
 
 import fnmatch
+import math
 import os
 import re
 from contextlib import contextmanager
@@ -162,6 +163,20 @@ def q_required(req: dict, table: str, module: str, u: float, p: float, direction
     return min(interp(uq[direction], u), interp(pq[direction], p), abs(qmax))
 
 
+def fmt_pmax(pmax: float, step: float | None = None) -> str:
+    """Pmax as reported: one decimal when rounded down to 0.1 MW, else 3."""
+    if step:
+        dec = max(0, -int(math.floor(math.log10(float(step)) + 1e-9)))
+        return f"{pmax:.{dec}f}"
+    return f"{pmax:.3f}"
+
+
+def pmax_str(man: dict) -> str:
+    """Pmax of a run (manifest) as reported, e.g. "229.8"."""
+    pm = man.get("pmax") or {}
+    return fmt_pmax(float(man["plant"]["pmax_mw"]), pm.get("round_down_mw"))
+
+
 def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     """
     Every load flow case of the study, in run order:
@@ -199,7 +214,13 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
         fn = str(fn) if fn is not None else None
         if fn is not None and not footnote_applies(req, fn, kv):
             fn = None                                # e.g. footnote 3 at 110 kV or above
+        if (fn is not None and rp.get("footnote_095") is not None
+                and abs(u - 0.95) < 1e-6):
+            fn = str(rp["footnote_095"])             # e.g. "1": P down to 93 % at 0.95 pu
         red = req.get("p_reduction", {}).get(fn) if fn else None
+        if mode == "min_0.2_lagging" and rp.get("case11_full_p", False):
+            red = None                               # 100 % P, Q limited instead (eon_1);
+                                                     # the footnote stays as a label
         variants = [("", mode, q_target(mode, u, p))]
         if mode == "none" and rp.get("split_case_13", True):
             variants = [("A", "none", 0.0),

@@ -481,6 +481,33 @@ class Plant:
         r2["p_final_pu"] = p_red
         return f"{stop2}; P reduced to {p_red * 100:.1f} % (footnote {near['footnote']})", r2
 
+    def max_q_full_p(self, case):
+        """Case 11 at its P (no reduction): bisection on the lagging Q
+        requested between 0.20 Pmax and the case Q target for the highest Q
+        with no limit reached. Returns (results, load flows, flag text)."""
+        p = case["p"]
+        q_lo, q_hi = 0.2, abs(case["q_target"])
+        trial = lambda q: self.run_point(dict(case, q_target=q), p)
+        r_lo, steps = trial(q_lo), 1
+        if self.limit_reached(case, p, r_lo) is not None:
+            return r_lo, steps, (f"Q 0.20 Pmax not reached at {p * 100:.0f} % P "
+                                 f"({self.limit_reached(case, p, r_lo)})")
+        best_q = q_lo
+        for _ in range(int(self.rp.get("p_search_iter", 8)) + 2):
+            mid = 0.5 * (q_lo + q_hi)
+            r_mid = trial(mid)
+            steps += 1
+            if self.limit_reached(case, p, r_mid) is None:
+                q_lo = best_q = mid
+            else:
+                q_hi = mid
+        r = trial(best_q)                             # leave the case at the result
+        steps += 1
+        r["p_final_pu"] = p
+        return r, steps, (f"Q limited to {r.get('q_poc_mvar', 0.0):.3f} Mvar "
+                          f"({best_q:.3f} Pmax) at {p * 100:.0f} % P, no P reduction "
+                          f"(required >= 0.20 Pmax)")
+
     def run_case(self, case):
         """
         One case. With a footnote that allows a P reduction: if the case does
@@ -489,6 +516,20 @@ class Plant:
         """
         r = self.run_point(case, case["p"])
         flags, steps = [], 0
+        if (case["q_mode"] == "min_0.2_lagging" and not case["p_reduction_allowed"]
+                and self.limit_reached(case, case["p"], r) is not None):
+            # case11_full_p: P stays at 100 %; the highest lagging Q between
+            # 0.20 Pmax and the profile Q at which no limit is reached
+            r, steps, q_flag = self.max_q_full_p(case)
+            flags.append(q_flag)
+        elif (case["q_mode"] == "min_0.2_lagging" and not case["p_reduction_allowed"]
+              and r.get("converged") and r.get("q_poc_mvar") is not None
+              and r["q_poc_mvar"] < case["q_target"] * self.pmax
+              - float(self.rp.get("q_tol_mvar", 0.01))):
+            # Q held below the request by the plant itself (no limit reached)
+            flags.append(f"Q limited to {r['q_poc_mvar']:.3f} Mvar "
+                         f"({r['q_poc_mvar'] / self.pmax:.3f} Pmax) at {case['p'] * 100:.0f} % P, "
+                         "no P reduction (required >= 0.20 Pmax)")
         if case["p_reduction_allowed"] and not self.acceptable(case, r):
             sgn = -1.0 if case["p"] < 0 else 1.0          # charging: P negative, |P| reduced
             lo = (case["p_min"] if case["p_min"] is not None
@@ -678,7 +719,9 @@ class Plant:
                     why += (f": {v}" if v else
                             f": P {r['p_poc_mw']:.3f} MW (set {r['p_final_pu'] * pmax:.3f}), "
                             f"Q {r['q_poc_mvar']:.3f} Mvar (required "
-                            f"{case['q_target'] * pmax:+.3f}), U {r['u_poc']:.4f} pu")
+                            + (f">= {0.2 * pmax:+.3f}" if case["q_mode"] == "min_0.2_lagging"
+                               else f"{case['q_target'] * pmax:+.3f}")
+                            + f"), U {r['u_poc']:.4f} pu")
                 else:
                     why += ": load flow not converged"
                 return False, why
@@ -850,6 +893,7 @@ def _run(app):
 
     # --- Step 1: Pmax --------------------------------------------------------
     pmax_info = {"mode": "given", "pmax_mw": pl.pmax}
+    step = 0.0
     model = None
     if SETUP_ONLY and pl.pmax is None:
         raise RuntimeError("SETUP_ONLY needs a value in plant.pmax_mw (no search).")
@@ -872,8 +916,13 @@ def _run(app):
         finally:
             close_case(sc, scen)
     if pmax_info["pmax_mw"] is None:
-        pl.pmax = pmax
         last_pass, first_fail = getattr(pl, "bracket", (pmax, None))
+        step = float((cfg.get("pmax_search") or {}).get("round_down_mw") or 0.0)
+        searched = pmax
+        if step > 0:
+            # reported Pmax: rounded DOWN (229.892 -> 229.8); the cases are run there
+            pmax = round(math.floor(pmax / step + 1e-9) * step, 6)
+        pl.pmax = pmax
         installed = getattr(pl, "search_hi", None)
         contracted = cfg["plant"].get("contracted_pmax_mw")
         pmax_info = {"mode": "determined", "pmax_mw": pmax, "limiting_case": limiting,
@@ -882,10 +931,13 @@ def _run(app):
                      "upper_bound_mw": installed,
                      "contracted_mw": float(contracted) if contracted else None,
                      "voltage_limited": bool(installed and pmax < 0.5 * installed),
+                     "searched_mw": searched, "round_down_mw": step or None,
                      "non_monotonic_fails_mw": getattr(pl, "non_monotonic", []),
                      "log": [{"pmax_mw": p, "pass": ok, "fail": w} for p, ok, w in log]}
-        app.PrintPlain(f"\n  Pmax = {pmax:.3f} MW" + (f"   (limiting: {limiting})" if limiting else
-                                                       f"   ({note})"))
+        if step > 0:
+            app.PrintPlain(f"\n  Search result {searched:.3f} MW, rounded down to {step:g} MW")
+        app.PrintPlain(f"\n  Pmax = {ec.fmt_pmax(pmax, step)} MW"
+                       + (f"   (limiting: {limiting})" if limiting else f"   ({note})"))
         if first_fail is not None:
             app.PrintPlain(f"  Bracket: last pass {last_pass:.3f} MW, first fail {first_fail:.3f} MW")
         if contracted:
@@ -901,13 +953,13 @@ def _run(app):
     if ec.is_esm(cfg):
         t = ec.esm_type(pl.pmax)
         pmax_info["esm_type"] = t
-        msg = (f"  ESM type {t} by Pmax = {pl.pmax:.3f} MW (ESMCVD 2.0 3.1: type D at "
+        msg = (f"  ESM type {t} by Pmax = {ec.fmt_pmax(pl.pmax, step)} MW (ESMCVD 2.0 3.1: type D at "
                "Pmax >= 60 MW; the connection voltage does not set the ESM type)")
         if t != "D" or str(cfg["plant"].get("module_type", "D")).upper() != "D":
             app.PrintWarn(msg + f"; plant.module_type is '{cfg['plant'].get('module_type')}': check")
         else:
             app.PrintPlain(msg)
-    app.PrintPlain(f"  Step 2: cases at Pmax = {pl.pmax:.3f} MW")
+    app.PrintPlain(f"  Step 2: cases at Pmax = {ec.fmt_pmax(pl.pmax, step)} MW")
 
     rows = []
     for case in [c for c in cases if c["group"] in ("rfg", "six")]:

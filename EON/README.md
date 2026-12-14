@@ -134,7 +134,13 @@ The cases are:
 - the reference case 00 (U 1.0, P 100 %, Q 0; id C00);
 - the RfG case table;
 - case 13 once, at Q = 0: it has no reactive power requirement (`split_case_13: false`; the
-  old 13B at maximum lagging Q must not be used, it could set Pmax).
+  old 13B at maximum lagging Q must not be used, it could set Pmax);
+- cases 9 and 10 (0.95 pu) on footnote 1 (`footnote_095: "1"`): P may be reduced down to
+  93 % Pmax only, not as far as technically necessary (footnote 2). Below 93 % the case fails,
+  so it can set Pmax;
+- case 11 (0.90 pu) at 100 % P (`case11_full_p: true`): no P reduction; the lagging Q is raised
+  as far as it goes without a limit (up to the profile, 0.33 Pmax) and the case passes when that
+  Q is at least 0.20 Pmax. The footnote label stays in the tables.
 
 Points 1-4 and the capability sweeps can be switched off (`six_point`, `sweeps`). Points 1-4
 are not part of the Pmax search; they run at the Pmax found.
@@ -171,6 +177,10 @@ P and the Q requirement both scale with Pmax, so the script bisects:
   `scan_above_mw: 0` switches the scan off (each step is one run of every RfG case).
 
 The search runs in a scratch case, "EON Pmax search". The reference case 00, Points 1-4 and the charging cases are not part of the search.
+
+The search result is rounded **down** to `pmax_search.round_down_mw` (0.1 MW: 229.892 becomes
+229.8) and every case is run at that value, so the tables, the report and `results.json` all
+use the reported Pmax. The unrounded result is kept as `pmax_searched_mw` in `results.json`.
 
 The result is printed with the **limiting case and limit**, for example
 `C07 (U 1.100, P 100 %, zero): inverter Umax 1.101 pu > 1.1`. The workbook shows it too, plus a

@@ -307,13 +307,16 @@ def pmax_text(man: dict) -> str:
     if pm.get("mode") == "determined":
         lim = pm.get("limiting_case")
         tol, ff = pm.get("tol_mw"), pm.get("first_fail_mw")
-        txt = (f"Pmax {p:.3f} MW DETERMINED: the highest Pmax at which every RfG case passes"
+        rd = pm.get("round_down_mw")
+        txt = (f"Pmax {ec.pmax_str(man)} MW DETERMINED: the highest Pmax at which every RfG case passes"
                + (" (discharging; the charging cases are run at this Pmax)"
                   if man.get("charging") else "")
                + (f" (search step {tol:.4g} MW)" if tol else "")
                + (f"; bracket: last pass {pm.get('last_pass_mw', p):.3f} MW, first fail {ff:.3f} MW"
                   if ff is not None else "")
-               + (f"; limiting case just above: {lim}" if lim else f"; {pm.get('note')}"))
+               + (f"; limiting case just above: {lim}" if lim else f"; {pm.get('note')}")
+               + (f"; search result {pm.get('searched_mw', p):.3f} MW rounded down to "
+                  f"{rd:g} MW, the cases are run at {ec.pmax_str(man)} MW" if rd else ""))
         c = pm.get("contracted_mw")
         if c:
             txt += (f". Contracted Pmax {c:.3f} MW: "
@@ -345,7 +348,7 @@ def write_excel(rows: list[dict], man: dict, out: str) -> None:
     n_fail = sum(e["result"] == "FAIL" for e in alle)
     from openpyxl.styles import Font
     ws.cell(1, 1, f"Reactive power capability ({man.get('run_tag', '')}), "
-                  f"Pmax {pmax:g} MW, table '{man['case_table']}'").font = Font(bold=True, size=13)
+                  f"Pmax {ec.pmax_str(man)} MW, table '{man['case_table']}'").font = Font(bold=True, size=13)
     ws.cell(2, 1, f"{len(alle)} case(s): {len(alle) - n_fail} pass, {n_fail} fail. Failed cells are red.")
     ws.cell(3, 1, pmax_text(man))
     head, body, fails = case_rows(allr, alle, pmax, man)
@@ -465,6 +468,7 @@ def build_results(rows: list[dict], man: dict) -> dict:
     pm = man.get("pmax") or {}
     lim = str(pm.get("limiting_case") or "")
     out = {"pmax_mw": round(pmax, 3), "pmax_mode": pm.get("mode", "given"),
+           "pmax_searched_mw": _rnd(pm.get("searched_mw"), 3),
            "limiting_case": result_key(lim.split()[0]) if lim else None,
            "limiting_text": lim or None, "esm_type": pm.get("esm_type"),
            "poc_voltage_kv": kv, "case_table": man.get("case_table"),
