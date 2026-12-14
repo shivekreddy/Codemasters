@@ -6,9 +6,8 @@
 # single line diagram, runs the case's load flow and exports the diagram with
 # its result boxes (the report appendix "graphical results per case").
 #
-# Output: <paths.root>\EON Results\<EON run>\Load flow plots\
-#     lf_<mode>_<case>.png  one per case and point, mode discharging / charging,
-#                           case 00-13 or P1-P4 (format: report.sld_format)
+# Output: <paths.root>\EON Results\<EON run>\Single line diagrams\
+#     sld_<case>.png        one per case (format: report.sld_format)
 #     captions.txt          one caption per file
 #
 # Settings in eon_config.yaml:
@@ -44,28 +43,24 @@ def case_of(sc_name, cases):
 
 
 def file_id(sc_name, cases):
-    """'C07' -> 'lf_discharging_07', 'P1-CH' -> 'lf_charging_P1'; unknown
-    cases: 'sld_' + the study case name made file-safe."""
+    """'C07' -> 'C07'; unknown cases: the study case name made file-safe."""
     c = case_of(sc_name, cases)
     if c is not None:
-        cid = str(c["id"]).split(ec.CHARGING_SUFFIX)[0]
-        return f"lf_{ec.mode_of(c)}_{cid[1:] if cid.startswith('C') else cid}"
-    return "sld_" + "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in sc_name)[:40]
+        return c["id"]
+    return "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in sc_name)[:40]
 
 
 def caption(sc_name, cases):
     c = case_of(sc_name, cases)
     if c is None:
         return f"Single line diagram with load flow results, study case {sc_name}."
-    mode = ", charging" if ec.mode_of(c) == "charging" else ""
-    cid = str(c["id"]).split(ec.CHARGING_SUFFIX)[0]
-    if ec.is_reference(c):
-        what = f"reference case 00: U 1.00 pu, P {c['p'] * 100:.0f} % Pmax, Q 0"
+    if c["id"] == "N":
+        what = "reference case N: U 1.00 pu, P 100 % Pmax, Q 0"
     else:
-        what = (f"point {cid[1:]}" if cid.startswith("P") else f"case {cid[1:]}")
-        what += (f": U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
-                 f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
-    return f"Single line diagram with load flow results, {what}{mode}."
+        cid = c["id"][1:].lstrip("0") if c["id"].startswith("C") else c["id"]
+        what = (f"case {cid}: U {c['u']:.2f} pu, P {c['p'] * 100:.0f} % Pmax, "
+                f"{Q_TEXT.get(c['q_mode'], c['q_mode'])}")
+    return f"Single line diagram with load flow results, {what}."
 
 
 # ==============================================================================
@@ -105,14 +100,12 @@ def export(app, diagram, path):
     return stem + ".wmf"
 
 
-def run(app, want=None):
-    cfg = ec.load_settings(__file__)
+def run(app):
+    cfg = ec.load_yaml(ec.config_path(__file__))
     rcfg = cfg.get("report") or {}
     fmt = str(rcfg.get("sld_format") or "png").lower().lstrip(".")
-    tag, cases, scs = ec.eon_study_cases(app, cfg, want or (cfg.get("element_check") or {}).get("study_folder"))
-    app.PrintPlain("  The diagram shows what its result boxes are set to: set them once to P [MW], "
-                   "Q [Mvar] and loading [%] on branches and U [kV] and [p.u.] on busbars.")
-    out_dir = os.path.join(ec.results_dir(cfg, "results", tag), "Load flow plots")
+    tag, cases, scs = ec.eon_study_cases(app, cfg, (cfg.get("element_check") or {}).get("study_folder"))
+    out_dir = os.path.join(ec.results_dir(cfg, "results", tag), "Single line diagrams")
     os.makedirs(out_dir, exist_ok=True)
     app.PrintPlain(f"  Study cases: Study Cases\\{tag} ({len(scs)} cases)")
     app.PrintPlain(f"  Output     : {out_dir}\n")
@@ -128,7 +121,7 @@ def run(app, want=None):
             if err:
                 app.PrintWarn(f"  {sc.loc_name}: load flow did not converge, not exported")
                 continue
-            f = export(app, diagram, os.path.join(out_dir, f"{file_id(sc.loc_name, cases)}.{fmt}"))
+            f = export(app, diagram, os.path.join(out_dir, f"sld_{file_id(sc.loc_name, cases)}.{fmt}"))
             lines.append(f"{os.path.basename(f)}: {caption(sc.loc_name, cases)}")
             app.PrintPlain(f"  {sc.loc_name}: {os.path.basename(f)}")
         finally:
@@ -146,7 +139,7 @@ def _powerfactory_app():
         return None
 
 
-_app = _powerfactory_app() if __name__ != "eon_6_sld_export" else None
+_app = _powerfactory_app()
 if _app is not None:
     _app.ClearOutputWindow()
     _app.PrintPlain("=" * 72 + "\n  EON: single line diagrams per study case\n" + "=" * 72)

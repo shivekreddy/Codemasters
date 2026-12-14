@@ -1,23 +1,16 @@
 # ==============================================================================
-# REACTIVE POWER CAPABILITY REQUIREMENTS, NETHERLANDS (PPM and ESM)
+# REACTIVE POWER CAPABILITY REQUIREMENTS, NETHERLANDS (PPM)
 # ==============================================================================
-# Source: Netbeheer Nederland compliance verification documents, version 2.0:
-# "NBNL PGMCVD 2.0" (power generating modules type B, C and D), paragraph
-# 4.2.8, case table page 82 and P-Q profile points page 72, with "NBNL
-# ESMCVD 2.0" (electricity storage modules) for an ESM, and the Systeemcode
-# elektriciteit (valid from 20 February 2026, wetten.overheid.nl
-# BWBR0052336), Art. 3.17 and Art. 3.13 lid 9. The ESM uses the PPM case
-# table (as the accepted Calypso report).
-#
-# Article numbers: Systeemcode 2026. The older Netcode elektriciteit numbers
-# were Art. 3.19 (now 3.17) and Art. 3.15 sub 9a (now 3.13 sub 9a). Check the
-# lid numbering against the text in force before issuing a report; the
-# labels below are what the figures, tables and captions print.
+# Source: Netbeheer Nederland "RfG compliance verification Power generating
+# modules type B, C and D", version 2.0, paragraph 4.2.8 (Reactive power
+# capability; Reactive power capability simulations), and Netcode
+# elektriciteit Art. 3.19 sub 1-9 (PPM type B, C and D < 300 kV), Art. 3.15
+# sub 9a.
 #
 # Sign convention (as in the compliance document): Q/Pmax positive = lagging
 # (inductive, reactive power supplied / exported), negative = leading
-# (capacitive, reactive power absorbed). Voltages in pu of the nominal CP
-# voltage. P in pu of Pmax (negative = charging of an ESM).
+# (capacitive, reactive power absorbed). Voltages in pu of the nominal POC
+# voltage. P in pu of Pmax.
 #
 # Read by EON\eon_1_reactive_power_cases.py (case set-up) and
 # EON\eon_2_reactive_power_check.py (evaluation). Nothing about the
@@ -26,18 +19,7 @@
 
 meta:
   country: "Netherlands"
-  code: "Systeemcode elektriciteit (valid from 20 February 2026)"
-  document: "NBNL PGMCVD 2.0, 4.2.8 (and NBNL ESMCVD 2.0 for an ESM); Systeemcode elektriciteit Art. 3.17"
-
-# Article labels printed in the figures, tables and captions (Dutch "lid" =
-# paragraph; earlier versions of these scripts printed "sub")
-articles:
-  requirement: "Art. 3.17"             # the whole reactive power requirement
-  uq_profile:  "Art. 3.17 lid 1, 2"    # U-Q/Pmax profile at maximum capacity
-  pq_profile:  "Art. 3.17 lid 5, 6"    # P-Q/Pmax profile below maximum capacity
-  reduced_p:   "Art. 3.17 lid 7"       # P reduction to 0.93 Pmax at high P and Q
-  low_voltage: "Art. 3.17 lid 3"       # P reduction at 0.90-0.95 pu
-  under_0_90:  "Art. 3.13 lid 9"       # 0.85-0.90 pu, P down to 0.80 Pmax (below 110 kV only)
+  document: "NBNL RfG compliance verification v2.0, 4.2.8; Netcode elektriciteit Art. 3.19"
 
 # Maximum leading / lagging Q/Pmax per module kind (4.2.8 Simulations table)
 q_max:
@@ -45,44 +27,32 @@ q_max:
   oppm: {leading: -0.40, lagging: 0.35}
 
 # U-Q/Pmax profile at maximum capacity, PPM type B, C, D < 300 kV
-# (Art. 3.17 lid 1, 2). Piecewise linear, [U pu, Q/Pmax].
+# (Art. 3.19 sub 1, 2). Piecewise linear, [U pu, Q/Pmax].
 uq_profile:
   ppm_lt_300kV:
-    supply:   [[0.90, 0.33], [1.05, 0.33], [1.10, 0.00]]   # lid 1a, 1b
-    absorb:   [[0.90, 0.00], [0.95, 0.33], [1.10, 0.33]]   # lid 2a, 2b
-    # lid 3: supplying between 0.90 and 0.95 pu, P may be reduced (current
-    # limit) in the area between this line and the profile of lid 1
-    supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]
-  # PPM type D >= 300 kV (NBNL PGMCVD 2.0 4.2.8, Netcode 3.30 lid 1-3; voltage
-  # band 0.90-1.05 pu): supply 0.33 at 0.90-1.00 pu, to 0 at 1.05 pu; absorb
-  # 0 at 0.90 pu, 0.33 at 0.95-1.05 pu; lid 3 as below 300 kV
-  ppm_ge_300kV:
-    supply:   [[0.90, 0.33], [1.00, 0.33], [1.05, 0.00]]
-    absorb:   [[0.90, 0.00], [0.95, 0.33], [1.05, 0.33]]
+    supply:   [[0.90, 0.33], [1.05, 0.33], [1.10, 0.00]]   # sub 1a, 1b
+    absorb:   [[0.90, 0.00], [0.95, 0.33], [1.10, 0.33]]   # sub 2a, 2b
+    # sub 3: supplying between 0.90 and 0.95 pu, P may be reduced (current
+    # limit) in the area between this line and the profile of sub 1
     supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]
 
-# P-Q/Pmax profile below maximum capacity (Art. 3.17 lid 5, 6).
+# P-Q/Pmax profile below maximum capacity (Art. 3.19 sub 5, 6).
 # Piecewise linear, [P pu, |Q|/Pmax].
 pq_profile:
   ppm:
-    supply: [[0.00, 0.00], [0.20, 0.33], [1.00, 0.33]]     # lid 5
-    absorb: [[0.00, 0.00], [0.20, 0.33], [1.00, 0.33]]     # lid 6
-    # lid 7: between 0.93 and 1.0 pu P may be reduced along Q/Pmax 0 at
+    supply: [[0.00, 0.00], [0.20, 0.33], [1.00, 0.33]]     # sub 5
+    absorb: [[0.00, 0.00], [0.20, 0.33], [1.00, 0.33]]     # sub 6
+    # sub 7: between 0.93 and 1.0 pu P may be reduced along Q/Pmax 0 at
     # 1.0 pu to 0.33 at 0.93 pu (current limit)
     reduced_p_line: [[1.00, 0.00], [0.93, 0.33]]
-    # lid 8: when |S| < 10 % of Smax, a deviation of 10 % of Smax is allowed
+    # sub 8: when |S| < 10 % of Smax, a deviation of 10 % of Smax is allowed
     small_s_frac: 0.10
 
 # Allowed active power reduction (footnotes of the case tables)
-# (the same in charging: |P| down to the same fraction of Pmax)
-#   applies_below_kv: the footnote applies only when the connection point
-#   voltage is below this value; at or above it the case keeps its P (no
-#   reduction). Art. 3.13 lid 9 applies below 110 kV only, so footnote 3 is
-#   dropped for a 110 kV or 220 kV connection.
 p_reduction:
-  "1": {min_p: 0.93, basis: "Art. 3.17 lid 7: at high P and Q, P may be reduced to 0.93 Pmax in favour of providing reactive power (current limit)"}
-  "2": {min_p: null, basis: "Art. 3.17 lid 3: at 0.90-0.95 pu, P may be reduced as much as technically necessary (current limit)"}
-  "3": {min_p: 0.80, applies_below_kv: 110, basis: "Art. 3.13 lid 9: at 0.85-0.90 pu, P may be reduced to 0.80 Pmax (max. 20 min); below 110 kV only"}
+  "1": {min_p: 0.93, basis: "Art. 3.19 sub 7: at high P and Q, P down to 0.93 pu (current limit)"}
+  "2": {min_p: null, basis: "Art. 3.19 sub 3: at 0.90-0.95 pu, P reduced as much as technically necessary (current limit)"}
+  "3": {min_p: 0.80, basis: "Art. 3.15 sub 9a: at 0.85-0.90 pu, P down to 0.80 pu (max. 20 min)"}
 
 # ------------------------------------------------------------------------------
 # Case tables ("Additional simulations for PPM and OPPM")
@@ -119,8 +89,8 @@ case_tables:
     - {case: 11, u: 0.95, p: 1.00, q: max_leading,     footnote: "2"}
     - {case: 12, u: 0.85, p: 1.00, q: none,            footnote: "3"}
 
-# Points 1-6 of the P-Q profile (NBNL PGMCVD 2.0 page 72, "Table PPM and OPPM
-# simulations"): low, medium and high P, maximum leading and lagging. The P values must equal the operating points
+# Six-point procedure ("Table PPM and OPPM simulations"): low, medium and high
+# P, maximum leading and lagging. The P values must equal the operating points
 # of the reactive power capability test (the simulations are later used to
 # validate the model against it); set them in eon_config.yaml.
 six_point_ranges:

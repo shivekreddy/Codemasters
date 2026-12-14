@@ -1,153 +1,85 @@
 # EON studies: reactive power capability
 
-Load flow studies of the reactive power capability of an electricity storage module (ESM) or
-power park module (PPM) type B, C or D in the Netherlands, run in PowerFactory. The folder is
-self-contained (own config, requirements file and helper module) and works for any plant: only
-the plant data and the object names change.
+Load flow studies for the EON phase, before the dynamic studies in `Working Scripts`.
+The folder is self-contained, with its own config, requirements file and helper module.
+It doesn't use `Working Scripts\gcc_common.py`.
 
-## Basis
+Basis: NBNL "RfG compliance verification Power generating modules type B, C and D" v2.0,
+§4.2.8 *Reactive power capability simulations*, and Netcode elektriciteit Art. 3.19 sub 1-9
+(PPM). Footnotes come from Art. 3.19 sub 3 and 7 and Art. 3.15 sub 9a.
 
-- NBNL "RfG compliance verification, Power generating modules type B, C and D" (PGMCVD) v2.0,
-  §4.2.8 *Reactive power capability simulations*: the case table, the footnotes and the
-  six-point procedure.
-- NBNL ESMCVD 2.0 for an ESM: Table 1 applies §4.2.8 to ESM type B, C and D, and §4.1 makes the
-  requirements apply in generation **and** consumption mode. The cases are therefore run
-  discharging and charging, with the same Q requirement and footnotes at P = -P.
-- Netcode elektriciteit Art. 3.19 (Systeemcode 2026 Art. 3.17) for the profiles:
-  - U-Q/Pmax (lid 1-4), < 300 kV: supply 0.33 from 0.90 to 1.05 pu, falling to 0 at 1.10 pu;
-    absorb 0 at 0.90 pu, rising to 0.33 at 0.95 pu, 0.33 up to 1.10 pu;
-  - P-Q/Pmax (lid 5-8): 0.33 from P 0.2 to 1.0, linear from 0 at P 0 to 0.33 at P 0.2.
-- Art. 3.30 for type D at 300 kV or above: supply 0.33 from 0.90 to 1.00 pu, falling to 0 at
-  1.05 pu; absorb 0 at 0.90 pu, 0.33 from 0.95 to 1.05 pu. The 12-case table is used.
-- Footnotes (NBNL case table):
-  - **1**, Art. 3.19 lid 7 (cases 1, 2, 6, 8): P may be reduced to 93 % in favour of Q;
-  - **2**, Art. 3.19 lid 3 (cases 9-12): P may be reduced in favour of Q below 0.95 pu;
-  - **3**, Art. 3.15 lid 9a (case 13): P down to 80 % for 20 min. This applies only to
-    connections **below 110 kV**, so at 110 kV and above case 13 keeps P at 100 %.
+## Checklist for a new plant
 
-All requirement values sit in `netherlands_RfG_reactive_power.yaml`. The case table is chosen
-from `plant.cp_voltage_kv` (below or at/above 300 kV).
+1. **Copy the whole `EON` folder** to the project: the six `eon_*` scripts, `eon_common.py`,
+   `eon_config.yaml` and `netherlands_RfG_reactive_power.yaml`. All files must come from the
+   same version.
+2. **`eon_config.yaml`**
+   - **Plant data:**
+     - `plant.poc_voltage_kv` and `plant.module_type`;
+     - `plant.installed_mw`, the upper end of the Pmax search;
+     - `plant.pmax_mw: null`, so Pmax is determined;
+     - `plant.contracted_pmax_mw`, the contracted Pmax to compare with (or null).
+   - **Element names:** `poc_busbar` (PCC), `poc_breaker`, `external_grid`, `station_ctrl`, `pfc_ctrl`, `base_case`.
+   - **Inverters:** `inverters: null` checks all of them. The limits must hold at every inverter.
+   - **Taps:** `tap_positions`. Use `{}` to keep the base case taps, or e.g. `{"*Tx*": "+2"}`, relative to the neutral tap.
+   - **Inverter limits** from the datasheet:
+     - `inverter_u_range_pu`, e.g. `[0.85, 1.10]`;
+     - `inverter_imax_pu`, normally `1.0`;
+     - `inverter_smax_pu`, normally `1.0`, of the rating in the model (`sgn` x `ngnum`);
+     - `inverter_pq_curve`, the P-Q curve from the datasheet / type test for the inverter P-Q
+       diagram (or null for the S circle).
+   - `inverter_u_decimals: 3` (strict) and `inverter_u_busbars: null`: the voltage is checked at the inverter terminals.
+3. **Base case** (load flow command): "Active Power Control: **According to Secondary Control**",
+   so the power-frequency controller sets P. Also turn on "Consider reactive power limits" and
+   automatic tap adjustment for OLTCs.
+4. **Run eon_1.** The checks at the start show:
+   - the number of inverters found;
+   - whether P at the PCC follows the setpoint;
+   - the inverter terminal voltage at PCC 1.10 and 0.85 pu with no load.
 
-## Quick start
+   If one fails, the run stops with the reason, for example the load flow setting or the taps.
+   The station controller's Q sign is detected automatically.
+5. **Run the reporting scripts**, in this order:
+   - **eon_2**: workbook (Summary, the Table 4-1 layout, the Pmax search);
+   - **eon_3**: element loading CSV (run before eon_5 so its draft text lists overloads);
+   - **eon_4**: report figures;
+   - **eon_5**: report tables and draft text;
+   - **eon_6**: single line diagram per case for the appendix (set up the diagram first).
+6. **Compare with a reference report.** If the Pmax differs, compare the check lines, the first
+   search lines and the report's results table. Things to check:
+   - where the report read the inverter voltage: at the terminals, or at the LV station busbar (`inverter_u_busbars`);
+   - the tap positions;
+   - the PCC busbar.
 
-1. **Copy the whole `EON` folder** to the project. All files must come from the same version.
-2. **Fill in `eon_config.yaml`.** It has four short sections:
-
-   | Section | What to fill in |
-   |---|---|
-   | `project` | name, number (for the report) |
-   | `plant` | `cp_voltage_kv`; `pmax_mw` (null: determined); `installed_mw` (null: sum of the converter ratings); converter limits from the datasheet: `converter_u_range_pu`, `converter_imax_pu`, and optionally `converter_ir_a` to check the model |
-   | `elements` | exact PowerFactory names: `base_case`, `cp_busbar` (ElmTerm), `cp_breaker` (ElmCoup), `cp_source` (ElmVac or ElmXnet), `station_ctrl` (ElmStactrl), `pfc_ctrl` (ElmSecctrl) |
-   | `paths` | `root`: the output folder |
-
-3. **Set up the base case** as the plant is operated (see "Load flow settings in the base case"):
-   - load flow: "Active Power Control: **According to Secondary Control**", "Consider reactive
-     power limits" and, with an OLTC, "Automatic tap adjustment of transformers";
-   - the OLTC in automatic voltage control; fixed taps at their operating position.
-   The scripts do not change taps or controllers; they record the tap positions per case.
-4. **Run `eon_1_reactive_power_cases.py`** from PowerFactory, with the graphics window open.
-   It checks the model, finds Pmax, runs every case and point (discharging and charging) and
-   then runs eon_2, eon_4 and eon_6 itself. Read the SUMMARY at the end of the output window.
-5. Optionally run **eon_3** (element loading) and **eon_5** (report tables and draft text).
-
-The checks at the start stop the run with the reason when something is wrong: an object not
-found, P at the CP not following the setpoint, unreadable converter results, the converter rated
-current not equal to `converter_ir_a`, or converter terminals already outside their band at
-CP 1.10 / 0.85 pu with no load (taps / OLTC). The station controller's Q sign is detected.
-
-## What is run and how a case passes
-
-- **Cases 00-13** (reference case 00 plus the NBNL table; 00-12 at 300 kV or above).
-- **Points 1-4** of the six-point procedure: P 10 % and 30 %, each at maximum leading and
-  lagging; Points 5 and 6 (high P) are covered by cases 1 and 2. Q is requested at ±0.33 Pmax
-  (the NBNL simulation table) and a point passes when it reaches the profile value at its P
-  (0.165 at P 10 %, 0.33 at P 30 %).
-- **Charging** (ESM): every case and point again at P = -P.
-
-A case passes when Q at the CP meets the requirement **and** every converter stays within its
-terminal voltage band and current limit. Where a footnote allows it, P is reduced only as far as
-needed, and only for the converter **current** limit (a voltage limit is a fail, not a reason to
-reduce P). Case 11 is run at the highest lagging Q at full P and passes at 0.20 Pmax or more;
-P is reduced only if Q is below 0.20 Pmax.
-
-**Pmax** (with `pmax_mw: null`) is the highest value, on a 0.1 MW grid rounded down, at which
-every discharging case and point passes. A second search **without any P reduction** is reported
-as information (`pmax_no_reduction`). Reason: Art. 3.30 lid 5 permits the deviations of
-Art. 3.19 lid 3 and 7 for a power park module connected at 110 kV or higher via a transformer
-with an on-load tap changer only during the tap changer's control action. The lid sits in the
-type D ≥ 300 kV article and the NBNL document does not say how far it reaches below 300 kV, so
-agree with the network operator which Pmax is reported.
-
-## Output
-
-In `<root>\EON Results\<EON run>\`:
-- `results.json` and `results.xlsx`: Pmax, limiting case, the no-reduction Pmax, per case and
-  mode the CP values (U, P, Q, P %, Q required, reduced, pass), the converter values (Vmax, Vmin,
-  I, P, Q, S), the highest loading per transformer type (`tx`) and per cable type (`cab`, from
-  PowerFactory's `c:loading`; the converters' LV cables below 1 kV left out), the model checks
-  and the warnings;
-- `eon_reactive_power.xlsx`: the full workbook (Table 4-1 layout, Pmax search);
-- `Report figures\`: U-Q / P-Q overviews, converter current and voltage per case, one plot per
-  case, captions;
-- `Load flow plots\`: the single line diagram with results per case (eon_6).
-
-The raw load flow results are in `<root>\EON Reactive Power\<EON run>\` (`eon_cases.csv`,
-`eon_manifest.json`).
-
-## Advanced settings
-
-Everything not in `eon_config.yaml` is fixed in `eon_common.DEFAULTS` and follows the NBNL
-document. To change a value for one project, add the key under the same section in
-`eon_config.yaml`; it overrides the default. Normally none of these is needed.
-
-| Section.key | Default | Meaning |
-|---|---|---|
-| `plant.module` / `module_type` | `esm` / `D` | `ppm` for a power park module (no charging cases) |
-| `plant.contracted_pmax_mw` | null | the result is compared with it |
-| `plant.converter_smax_pu` | 1.0 | apparent power limit of the converters |
-| `elements.inverters` | null | name patterns of the converters to check (null: all) |
-| `elements.tap_positions` | `{}` | taps written per case, e.g. `{"*MVPS*": "+2"}` (relative to neutral) |
-| `pmax_search.resolution_mw` | 0.1 | Pmax grid, rounded down |
-| `pmax_search.max_mw` | null | upper bound (null: `installed_mw`) |
-| `pmax_search.no_reduction_sensitivity` | true | the Pmax search without P reduction |
-| `reactive_power.charging` | null | null: on for an ESM |
-| `reactive_power.footnote_095` | null | `"1"`: cases 9 and 10 (0.95 pu) use footnote 1 (floor 0.93) instead of 2 |
-| `reactive_power.six_point_p` | `[0.10, 0.30, null]` | P of Points 1-2, 3-4, 5-6 (null: covered by cases 1, 2) |
-| `reactive_power.six_point_q` | 0.33 | Q requested at the points |
-| `reactive_power.case_11_method` | `max_q` | `null`: case 11 at the profile Q like the other cases |
-| `reactive_power.reduce_p_for_current_only` | true | false: P also reduced for a voltage limit |
-| `reactive_power.p_search_min` | 0.50 | lowest P tried for footnote 2 (warning when reached) |
-| `reactive_power.inverter_u_busbars` | null | check the voltage at these busbars instead of the converter terminals |
-| `reactive_power.inverter_pq_curve` | null | datasheet P-Q curve for the converter figure |
-| `reactive_power.sweeps` / `case_capability` | false | capability lines / bars in the figures (extra load flows) |
-| `study.full` / `lf_plots` | true / true | eon_1 runs eon_2, eon_4 (and eon_6) at the end |
-| `report.sld_diagram` | null | name of the single line diagram for eon_6 |
-
-Keys of earlier versions (`poc_voltage_kv`, `poc_busbar`, `poc_breaker`, `external_grid`, and
-the full `reactive_power` section) are still read.
+   Typical results:
+   - **HVC:** 66.95 MW from the script, 66.7 MW in report 23-0725.
+   - **Ridderkerk Rev D:** 0.95 MW in the memo, read at the ZVK busbars. The inverter terminals are 0.01 pu higher, so the strict check gives about 0.10 MW with +2 taps.
 
 ## Files
 
 ```
 EON\
-  eon_config.yaml                      project: plant data, PowerFactory names, output folder
+  eon_config.yaml                      project: plant, elements, folders, study settings
   netherlands_RfG_reactive_power.yaml  requirements: case tables, U-Q / P-Q profiles, footnotes
-  eon_common.py                        helpers and DEFAULTS (config, requirements, case list)
-  eon_1_reactive_power_cases.py        PowerFactory: checks, Pmax, cases, then eon_2 / 4 / 6
-  eon_2_reactive_power_check.py        evaluation: results.json, workbooks, summary
+  eon_common.py                        helpers (config, requirements, case list, folders)
+  eon_1_reactive_power_cases.py        PowerFactory: create the cases, run the load flows, export
+  eon_2_reactive_power_check.py        evaluation: Excel workbook, pass/fail
   eon_3_element_loading.py             element loading per study case (CSV)
-  eon_4_capability_figures.py          report figures and captions
+  eon_4_capability_figures.py          report figures: U-Q / P-Q overviews, inverter limits, inverter
+                                       P-Q diagram, one plot per case, captions
   eon_5_report_tables.py               report tables (CSV) and draft summary text
-  eon_6_sld_export.py                  PowerFactory: load flow plot per case
+  eon_6_sld_export.py                  PowerFactory: single line diagram with results per case
   tests\test_eon.py                    tests (no PowerFactory needed)
 ```
+
+Copy the whole `EON` folder to the project. Leave `plant.pmax_mw` at null to determine Pmax. Every script reads `eon_config.yaml` from its own folder.
 
 ## Cases
 
 | Group | Cases | Purpose |
 |---|---|---|
-| Cases 00-13 | Reference case 00 plus 13 cases for a PPM / ESM type B, C, D < 300 kV (12 for type D ≥ 300 kV) | The case table of §4.2.8 "Additional simulations for PPM and OPPM". |
-| Points 1-6 | Low / medium / high P × max leading / lagging | The §4.2.8 procedure. Set the P values in `six_point_p`; `null` means the point is covered by a case (default: Points 5 and 6 by cases 1 and 2, so only Points 1-4 run). |
+| RfG cases | 13 for a PPM type B, C, D < 300 kV (12 for a PPM type D ≥ 300 kV) | The case table of §4.2.8 "Additional simulations for PPM and OPPM". |
+| Six-point | Low / medium / high P × max leading / lagging | The §4.2.8 procedure. Set the P values to the site test points (`six_point_p`). |
 | Sweeps | P-Q at 1.0 pu, U-Q at Pmax | The capability line in the report figures: per point, the highest Q in each direction with every inverter limit held (bisection on the Q requested, up to `sweep_q_request`). |
 
 - Q sign: positive is lagging (supplied), negative is leading (absorbed), as in the compliance document.
@@ -156,45 +88,33 @@ EON\
 ## Method (as the DNV reactive power capability memos, e.g. Ridderkerk PV Rev D)
 
 Per case, the script sets:
-- the setpoints of the P and Q controllers at the CP (Pinv, Qinv);
-- the CP voltage (Ucp), through the CP source (ElmVac or ElmXnet).
+- the setpoints of the P and Q controllers at the PCC (Pinv, Qinv);
+- the PCC voltage (Upcc), through the external grid.
 
 The results recorded are:
-- at the CP: P and Q, in MW / Mvar and in pu of Pmax;
+- at the PCC: P and Q, in MW / Mvar and in pu of Pmax;
 - at the inverters: the lowest and highest terminal voltage (Umin, Umax) and the highest current (Imax).
 
 A case **fulfils the requirement** when:
-- the CP values meet the RfG requirement; **and**
+- the PCC values meet the RfG requirement; **and**
 - every inverter stays within its terminal voltage band (`inverter_u_range_pu`, e.g. 0.85-1.10 pu for the SUN2000-115KTL) and current limit (`inverter_imax_pu`).
 
 The cases are:
-- the reference case 00 (U 1.0, P 100 %, Q 0);
-- the case table 01-13 (case 13 once, at Q = 0; `split_case_13: true` gives the old 13A / 13B);
-- Points 1-4 (5 and 6 are covered by cases 1 and 2).
+- the reference case N (U 1.0, P 100 %, Q 0);
+- the RfG case table;
+- case 13, run twice: 13A (Q = 0) and 13B (Q max lagging).
 
-The points and the capability sweeps are optional (`six_point`, `sweeps`).
-
-**Charging mode (ESM).** With `plant.module: esm` (or `charging: true`), every case and point is
-run a second time in charging mode: the same U and Q at P = -P (ids `C07-CH`, `P1-CH`, study cases
-"EON CH ..."). The Q requirement and the footnote limits use |P|. Before the cases, eon_1 checks
-that the plant follows a negative P setpoint; it stops if the units cannot charge (for example a
-static generator with Pmin = 0). Pmax is searched in discharging mode only.
-
-**Footnotes.** The footnotes come from the NBNL case table in the requirements file (cases 9
-and 10 at 0.95 pu: footnote 2). With `footnote_095: "1"` cases 9 and 10 use footnote 1 instead
-(floor 0.93). P is reduced only as far as needed;
-table 2 shows the allowed range, e.g. "176.3 to 189.6 ¹⁾".
+The six-point procedure and the capability sweeps are optional (`six_point`, `sweeps`).
 With `case_capability: true`, each case also records the Q range reachable at its
 voltage and P with every inverter limit held (about 16 extra load flows per case), shown
 as the capability bar in the case plots.
 
-Transformer taps and the OLTC work as set in the base case (optionally written per case from
-`elements.tap_positions`). Before any case, a check at CP 1.10 / 0.85 pu with almost no P stops
-the run if the converter terminals are already outside their band, because no Pmax can pass then.
+Transformer taps are used as set in the base case, or set per case from `elements.tap_positions`, absolute or relative to neutral, e.g. `{"*2.5 MVA Tx": "+2"}`. Before any case, a check at PCC 1.10 / 0.85 pu with almost no P stops the run if the inverter terminals are already outside their band, because no Pmax can pass then. Set them there, for example +2 steps when the
+LV terminal voltages are too high at nominal tap.
 
 Units are read from PowerFactory (`GetAttributeUnit`), so projects set to kW / kvar / kVA work too.
 
-## Step 1: Pmax (maximum capacity at the CP)
+## Step 1: Pmax (maximum capacity at the POC)
 
 With `plant.pmax_mw: null`, eon_1 **finds Pmax**: the highest Pmax at which every RfG case
 fulfils the requirement. This is the dispatch raised until a limit is reached; at Ridderkerk that
@@ -204,15 +124,15 @@ P and the Q requirement both scale with Pmax, so the script bisects:
 
 - **Upper end:** `pmax_search.max_mw`, else `plant.installed_mw`, else the sum of the inverter ratings in the model.
 - **Lower end:** `pmax_search.min_mw`, else 5 % of the upper end, halved while it fails.
-- **Step:** `resolution_mw` (0.1 MW grid, rounded down). The bracket (last pass, first fail) is reported and the last pass is Pmax.
+- **Step:** `tol_mw`, else 0.01 MW. The bracket (last pass, first fail) is reported and the last pass is Pmax.
 - **Scan above the result:** bisection assumes every Pmax below the limit passes. With tap steps
   (OLTC) or a load flow that just misses, a Pmax can fail while a higher one passes (e.g. 408.0 MW
   fails, 409.0 MW passes), and bisection then stops too low. After the bisection the script tries
-  Pmax + `scan_step_mw` up to + `scan_above_mw` (default 0.1 MW steps up to 0.5 MW); a higher pass
-  is kept on the grid. Failing values below the result are printed and noted in the workbook.
+  Pmax + `scan_step_mw` up to + `scan_above_mw` (default 0.25 MW steps up to 2 MW); a higher pass
+  is refined to `tol_mw`. Failing values below the result are printed and noted in the workbook.
   `scan_above_mw: 0` switches the scan off (each step is one run of every RfG case).
 
-The search runs in a scratch case, "EON Pmax search". The reference case 00 and the charging cases are not part of the search.
+The search runs in a scratch case, "EON Pmax search". The reference case N is not part of the search.
 
 The result is printed with the **limiting case and limit**, for example
 `C07 (U 1.100, P 100 %, zero): inverter Umax 1.101 pu > 1.1`. The workbook shows it too, plus a
@@ -225,16 +145,16 @@ checked.
 
 1. It copies the base case into `Study Cases\EON_<timestamp>\`, with its own operational scenario copied from the base case's.
 2. It sets the setpoints:
-   - P at the CP with the power-frequency controller: `ElmSecctrl.psetp`;
-   - Q at the CP with the station controller: `ElmStactrl.qsetp`;
-   - U at the CP by adjusting the voltage setpoint of the CP source (ElmVac or ElmXnet, `usetp`) until the CP busbar is on target (±0.001 pu).
+   - P at the POC with the power-frequency controller: `ElmSecctrl.psetp`;
+   - Q at the POC with the station controller: `ElmStactrl.qsetp`;
+   - U at the POC by adjusting the external grid voltage setpoint until the POC busbar is on target (±0.001 pu).
 3. It runs the base case's load flow command (ComLdf).
 4. **Maximum P search.** This only runs in cases whose footnote allows a P reduction.
    - If the case fails at its P (Q not reached, or a generating unit above 100 % loading), the script bisects between the lowest allowed P and the case P.
    - The lowest allowed P is 0.93 for footnote 1, 0.80 for footnote 3, and `p_search_min` for footnote 2, which has no fixed limit.
    - The case is left at the highest P that passes.
 5. It records:
-   - at the CP: U, P and Q (export positive; a load-oriented CP breaker is detected and flipped);
+   - at the POC: U, P and Q (export positive; a load-oriented POC breaker is detected and flipped);
    - for the generating units: maximum loading, and minimum and maximum terminal voltage;
    - the transformer tap positions (two- and three-winding);
    - the P and Q of the most loaded inverter, for the inverter P-Q diagram.
@@ -251,11 +171,11 @@ Set these in the base case's ComLdf before you run the script:
 
 - **Active Power Control: According to Secondary Control.** Without it the power-frequency
   controller does not act in the load flow (PF TechRef, Power Frequency Controller, §1). eon_2 flags
-  any case where P at the CP misses the setpoint.
+  any case where P at the POC misses the setpoint.
 - **Consider reactive power limits**, so the units' Q capability (basic data / load flow tab)
   limits the result.
 - **Automatic tap adjustment** of the transformers (OLTC).
-- The station controller in **Q control** at the CP.
+- The station controller in **Q control** at the POC.
 
 ## eon_2 (the check)
 
@@ -263,8 +183,7 @@ Run it from PowerFactory (ComPython, no settings), or from the command line:
 `python eon_2_reactive_power_check.py [<run folder>] [--out <xlsx>]`.
 
 It writes `<root>\EON Results\<EON run>\eon_reactive_power.xlsx`: Summary first (fails in red),
-then Cases discharging, Points discharging, Cases charging, Points charging (ESM), Sweeps,
-Pmax search and info.
+then RfG cases, Six-point, Sweeps, Pmax search and info.
 
 The case table has a **Limiting quantity** column: the inverter quantity closest to its limit and
 its margin, e.g. "Umax, margin 0.0005 pu (sets Pmax)". Where a footnote allowed a P reduction it
@@ -294,12 +213,9 @@ It writes `<root>\EON Results\<EON run>\Report figures\`:
 | File | Use |
 |---|---|
 | `fig_uq_overview.png` | Main report: U-Q/Pmax at maximum capacity. Requirement (grey), every case (numbered dot), plant capability (blue line), the case that limits Pmax (orange ring). |
-| `fig_pq_overview.png` | Main report: P-Q/Pmax at U = 1.0 pu, cases 1-5 and Points 1-4. |
-| `uq_pq_<mode>.png` | Main report: U-Q/Pmax (top) and P-Q/Pmax (bottom) at the CP, all cases and points, lid 3 and lid 7 lines dashed, axes in p.u. |
-| `conv_IS_<mode>.png` | Main report: highest converter current and apparent power per case against the 1.00 p.u. limit. |
-| `conv_V_<mode>.png` | Main report: converter terminal voltage per case (lowest to highest) against the 0.90 and 1.10 p.u. limits. |
+| `fig_pq_overview.png` | Main report: P-Q/Pmax at U = 1.0 pu, cases 1-5. |
+| `fig_inverter_limits.png` | Main report: inverter terminal voltage per case (lowest to highest over all inverters) in the allowed band, and the highest current and apparent power per case against the limit. |
 | `fig_inverter_pq.png` | Main report: the most loaded inverter in each case on the inverter P-Q diagram (datasheet curve from `inverter_pq_curve`, else the S circle). Cases at the same point share one label. |
-| `*_charging.png` | The overview and P-Q figures for charging mode (negative P), when charging was run. |
 | `case_<id>.png` | Appendix, four per page: one case with the required Q (diamond), the result (dot) and the capability at that point (blue bar). |
 | `captions.txt` | One caption per figure, e.g. "Case 7: U 1.10 pu, P 100 %, Q 0. Fulfilled; limiting: inverter Umax, margin 0.0005 pu. This case limits Pmax." |
 
@@ -311,7 +227,7 @@ wide and the case plots 8 cm, with 8-9 pt text.
   allowed operation.
 - **Capability bars:** run eon_1 with `case_capability: true`.
 - **Inverter capability (red line)** in the P-Q overview only: all inverters together at
-  their terminals, scaled to the CP axes with installed MVA / Pmax (installed MVA from the plant
+  their terminals, scaled to the POC axes with installed MVA / Pmax (installed MVA from the plant
   data of eon_1, else `plant.installed_mw`). From `inverter_pq_curve` (datasheet), else the S
   circle. The gap to the blue plant capability is the reactive power consumption and losses of
   the cables and transformers. The U-Q overview has no red line.
@@ -327,7 +243,7 @@ loading of every in-service element. The scratch cases (Pmax search, checks, swe
 It writes `<root>\EON Results\<EON run>\eon_element_loading.csv`:
 - one row per element, grouped (transformers, lines and cables, generating units, reactive power
   compensation) and sorted by name;
-- one column per case with the loading in % ("07", "P1", charging "07 ch"), and the maximum over all cases.
+- one column per case with the loading in %, and the maximum over all cases.
 
 The output window gives the highest loading per case and the number of elements at or above 80 %.
 
@@ -339,23 +255,22 @@ be pasted into Word:
 
 | File | Content |
 |---|---|
-| `table_1_cases.csv` | One table: cases 00-13 and Points 1-6 in pu / % of Pmax: voltage, P (with footnote), Q, remark. |
-| `table_2_results_cp_<mode>.csv` | Per mode (discharging, charging): target and simulated U (kV), P and Q at the CP. Where a footnote allows a reduction the target P is the range, e.g. "176.3 to 189.6 ¹⁾"; covered points say "Covered by case n". |
-| `table_3_results_converters_<mode>.csv` | Per mode, at the converter terminals: max / min voltage (pu), max current (A), and P, Q, S of the most loaded unit. |
-| `table_4_taps.csv` | Tap position of every transformer per case (columns "07", "P1", "07 ch"). |
-| `table_5_plant_data.csv` | Plant data for the model description: module, grid code, operating modes, inverters, transformers, cables, limits. |
-| `table_6_loading_transformers_<mode>.csv` | Per mode: highest loading per transformer type per case (from eon_3). |
-| `table_7_loading_cables_<mode>.csv` | Per mode: highest loading per cable type per case (from eon_3). |
-| `notes.txt` | Footnotes, operating modes, inverter limits (pu and V / A) and the loading assumptions to put under the tables. |
-| `draft_text.txt` | Executive summary, chapter 4 notes per mode and conclusion (in the Calypso form): compliance at Pmax, P reductions, inverter voltage / current / S extremes and the smallest margin, taps (OLTC range, fixed positions), elements above 100 % loading (from eon_3). Check and edit before use. |
+| `table_1_scenarios.csv` | Cases in % of Pmax: voltage, P (with footnote), Q, remark. |
+| `table_2_targets.csv` | The same in MW / Mvar at this Pmax. |
+| `table_3_results_poc.csv` | Target and simulated U (kV), P and Q at the POC; reduced P marked with its footnote, e.g. 62.03 ¹⁾. |
+| `table_4_results_inverters.csv` | At the inverter terminals: max / min voltage (V), max current (A), max apparent power (MVA), and the same in pu. V, A and MVA only when every inverter has the same rating. |
+| `table_5_taps.csv` | Tap position of every transformer per case. |
+| `table_6_plant_data.csv` | Plant data for the model description: inverters, transformers, cables, limits, requirements. |
+| `notes.txt` | Footnotes and inverter limits (pu and V / A) to put under the tables. |
+| `draft_text.txt` | Draft summary / conclusion: compliance at Pmax, P reductions, inverter voltage / current / S extremes and the smallest margin, taps (OLTC range, fixed positions), elements above 100 % loading (from eon_3). Check and edit before use. |
 
-## eon_6 (load flow plots)
+## eon_6 (single line diagrams)
 
 Run it from PowerFactory with the graphics window open. Set up the single line diagram once as it
 should appear in the report (result boxes, colouring by loading, zoom), and name it in
 `report.sld_diagram` (null = the first diagram). For each case of the newest run (or
 `element_check.study_folder`) it activates the case, opens the diagram, runs the load flow and
-exports it to `<root>\EON Results\<EON run>\Load flow plots\lf_<mode>_<case>.png` (format:
+exports it to `<root>\EON Results\<EON run>\Single line diagrams\sld_<case>.png` (format:
 `report.sld_format`), with `captions.txt`. Export uses `ComWr.ExportGraphicTab`; on versions
 without it, the open graphic is written as WMF.
 

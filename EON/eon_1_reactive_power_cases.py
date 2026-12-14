@@ -1,18 +1,18 @@
 # ==============================================================================
 # EON: Reactive Power Capability, create and run the load flow cases
 # ==============================================================================
-# NBNL PGMCVD 2.0 (and ESMCVD 2.0 for an ESM), 4.2.8 "Reactive power
-# capability simulations"; Systeemcode elektriciteit Art. 3.17. Requirements
-# and case tables: netherlands_RfG_reactive_power.yaml. Project: eon_config.yaml.
+# NBNL RfG compliance verification v2.0, 4.2.8 "Reactive power capability
+# simulations"; Netcode elektriciteit Art. 3.19 (PPM). Requirements and case
+# tables: netherlands_RfG_reactive_power.yaml. Project: eon_config.yaml.
 #
 # Method as the DNV reactive power capability memos (e.g. Ridderkerk PV,
-# Rev D, Table 4-1): setpoints of the P and Q controllers at the CP and the
-# CP voltage per case; results at the CP (P, Q in MW / Mvar and pu of Pmax)
+# Rev D, Table 4-1): setpoints of the P and Q controllers at the POC and the
+# POC voltage per case; results at the POC (P, Q in MW / Mvar and pu of Pmax)
 # and at the inverters (Umin, Umax, Imax); a case fulfils the requirement
-# when the CP values meet it AND every inverter stays within its terminal
+# when the POC values meet it AND every inverter stays within its terminal
 # voltage band (inverter_u_range_pu, e.g. 0.85-1.10 pu) and current limit.
 #
-# STEP 1, Pmax (plant.pmax_mw: null): the maximum capacity at the CP is the
+# STEP 1, Pmax (plant.pmax_mw: null): the maximum capacity at the POC is the
 # HIGHEST Pmax at which every case fulfils the requirement (the dispatch
 # raised until a limit is reached, e.g. the inverter terminal voltage in case
 # 7). P and Q both scale with Pmax: bisection between pmax_search.min_mw and
@@ -20,28 +20,23 @@
 # "EON Pmax search"; the limiting case and limit are printed. With a value in
 # plant.pmax_mw that value is used and checked.
 #
-# The requirement applies in discharging (generation); for an ESM the cases
-# are also run in charging (P negative, the same Q requirement and footnotes)
-# to show operation in both directions. Pmax is searched on the discharging
-# cases; the charging cases run at that Pmax.
-#
-# STEP 2, at that Pmax, per case (reference case 00, the RfG case table,
-# Points 1-6 of the P-Q profile, each in discharging and, for an ESM,
-# charging; optional capability sweeps) the script
+# STEP 2, at that Pmax, per case (reference case N, the RfG case table with
+# case 13 as 13A Q = 0 and 13B Q max lagging; optional six-point procedure
+# and capability sweeps) the script
 #   * copies the base case into Study Cases\EON_<timestamp>\ with its own
 #     operational scenario (a copy of the base case's), so every case can be
 #     opened and checked in PowerFactory;
-#   * sets P at the CP with the power-frequency controller (ElmSecctrl.psetp)
+#   * sets P at the POC with the power-frequency controller (ElmSecctrl.psetp)
 #     and Q with the station controller (ElmStactrl.qsetp), in the units of
 #     the project (kW / MW read from PowerFactory);
-#   * sets U at the CP by adjusting the external grid voltage setpoint until
-#     the CP busbar is on target;
+#   * sets U at the POC by adjusting the external grid voltage setpoint until
+#     the POC busbar is on target;
 #   * runs the load flow with the base case's ComLdf settings and the
 #     transformer taps as set in the base case (e.g. +2 steps when the LV
 #     terminal voltages are too high at nominal tap);
-#   * where the case's footnote allows it (Art. 3.17 lid 3 and 7, Art. 3.13
-#     lid 9), reduces |P| only as far as needed to fulfil the requirement;
-#   * records U, P, Q at the CP, inverter Umin / Umax / Imax / Smax (and the
+#   * where the case's footnote allows it (Art. 3.19 sub 3 and 7, Art. 3.15
+#     sub 9a), reduces P to the highest P that fulfils the requirement;
+#   * records U, P, Q at the POC, inverter Umin / Umax / Imax / Smax (and the
 #     P and Q of the most loaded inverter), transformer taps (2W and 3W).
 # The plant data for the report (inverters, transformers, cables) is read once
 # into the manifest ("model").
@@ -76,7 +71,7 @@ import eon_common as ec                      # noqa: E402
 # SETTINGS
 # ------------------------------------------------------------------------------
 # Station controller Q setpoint sign: +1 = qsetp positive is reactive power
-# supplied (lagging) at the CP, -1 = the opposite. None = detected from the
+# supplied (lagging) at the POC, -1 = the opposite. None = detected from the
 # first load flow with a Q setpoint (if Q comes out mirrored, the sign is
 # flipped and reported).
 QSETP_SIGN = None
@@ -87,16 +82,15 @@ SETUP_ONLY = False
 
 # ==============================================================================
 
-FIELDS = ["id", "group", "mode", "case", "name", "u_target", "p_target", "q_mode",
-          "q_target_pu", "q_req_pu", "footnote", "p_min_allowed", "converged", "u_cp",
-          "p_cp_mw", "q_cp_mvar", "p_setpoint_mw", "q_setpoint_mvar",
+FIELDS = ["id", "group", "case", "name", "u_target", "p_target", "q_mode",
+          "q_target_pu", "footnote", "p_min_allowed", "converged", "u_poc",
+          "p_poc_mw", "q_poc_mvar", "p_setpoint_mw", "q_setpoint_mvar",
           "xnet_usetp", "p_final_pu", "p_reduced", "p_search_steps",
-          "unit_imax_pu", "unit_imax_name", "unit_imax_basis", "unit_imax_a", "unit_imax_p_mw",
-          "unit_imax_q_mvar", "unit_imax_s_mva", "unit_smax_pu", "unit_smax_name", "unit_smax_p_pu",
+          "unit_imax_pu", "unit_imax_name", "unit_imax_basis", "unit_smax_pu", "unit_smax_name", "unit_smax_p_pu",
           "unit_smax_q_pu", "unit_loading_max_pct", "unit_loading_max_name", "unit_u_min_pu",
           "unit_u_max_pu", "unit_u_min_name", "unit_u_max_name", "n_units",
           "cap_lead_mvar", "cap_lag_mvar", "cap_lead_limit", "cap_lag_limit",
-          "at_search_bound", "taps", "flags"]
+          "taps", "flags"]
 
 
 _PREFIX = {"G": 1e3, "M": 1.0, "k": 1e-3, "m": 1e-9}
@@ -216,23 +210,20 @@ class Plant:
         self.rp = cfg["reactive_power"]
         pm = cfg["plant"].get("pmax_mw")
         self.pmax = float(pm) if pm not in (None, "", 0) else None   # None: searched
-        self.cp_bb = ec.find_element(app, "ElmTerm", el["cp_busbar"])
-        self.cp_brk = ec.find_element(app, "ElmCoup", el["cp_breaker"])
-        # the voltage source at the CP whose setpoint usetp sets U at the CP:
-        # an AC voltage source (ElmVac) or an external grid (ElmXnet), by name
-        self.xnet = find_cp_source(app, el["cp_source"])
+        self.poc_bb = ec.find_element(app, "ElmTerm", el["poc_busbar"])
+        self.poc_brk = ec.find_element(app, "ElmCoup", el["poc_breaker"])
+        self.xnet = ec.find_element(app, "ElmXnet", el["external_grid"])
         self.sc = ec.find_element(app, "ElmStactrl", el["station_ctrl"])
         self.pfc = ec.find_element(app, "ElmSecctrl", el["pfc_ctrl"])
         self.patterns = el.get("inverters")
         self.orientation = None          # +1: bus1 P is export positive, -1: load oriented
-        # unit factors (MW / Mvar) of the setpoints and the CP results
+        # unit factors (MW / Mvar) of the setpoints and the POC results
         self.f_psetp = to_mega(self.pfc, "psetp")
         self.f_qsetp = to_mega(self.sc, "qsetp")
-        self.f_p = to_mega(self.cp_brk, "m:Psum:bus1")
-        self.f_q = to_mega(self.cp_brk, "m:Qsum:bus1")
+        self.f_p = to_mega(self.poc_brk, "m:Psum:bus1")
+        self.f_q = to_mega(self.poc_brk, "m:Qsum:bus1")
         self.qsign = QSETP_SIGN            # None: detected from the first load flow
         self.notes = []
-        self.warnings = []
         self.u_band = [float(x) for x in self.rp.get("inverter_u_range_pu", [0.85, 1.10])]
         self.imax = float(self.rp.get("inverter_imax_pu", 1.0))
 
@@ -240,36 +231,36 @@ class Plant:
         return self.app.GetFromStudyCase("ComLdf")
 
     def solve(self, u_target):
-        """Load flow with the external grid setpoint adjusted until U at the CP is on target."""
+        """Load flow with the external grid setpoint adjusted until U at the POC is on target."""
         ldf = self.ldf()
         tol, n_max = float(self.rp.get("u_tol_pu", 0.001)), int(self.rp.get("u_max_iter", 15))
         for k in range(n_max):
             if ldf.Execute():
                 return False, k + 1
-            u = attr(self.cp_bb, "m:u")
+            u = attr(self.poc_bb, "m:u")
             if u is None:
                 return False, k + 1
             if abs(u - u_target) <= tol:
                 return True, k + 1
             self.xnet.usetp = float(self.xnet.usetp) + (u_target - u)
-        return abs(attr(self.cp_bb, "m:u", 0.0) - u_target) <= tol, n_max
+        return abs(attr(self.poc_bb, "m:u", 0.0) - u_target) <= tol, n_max
 
     def run_point(self, case, p_pu):
         """One load flow at P = p_pu x Pmax and the case's Q target; the recorded values."""
         r = self._run_point(case, p_pu)
-        if self.qsign is None and r.get("converged") and r.get("q_cp_mvar") is not None:
+        if self.qsign is None and r.get("converged") and r.get("q_poc_mvar") is not None:
             qt = case["q_target"] * self.pmax
-            if abs(qt) > 1e-6 and abs(r["q_cp_mvar"]) > 0.2 * abs(qt):
-                if (r["q_cp_mvar"] > 0) != (qt > 0):
+            if abs(qt) > 1e-6 and abs(r["q_poc_mvar"]) > 0.2 * abs(qt):
+                if (r["q_poc_mvar"] > 0) != (qt > 0):
                     self.qsign = -1
                     self.notes.append("Station controller Q sign detected: qsetp positive = "
-                                      "reactive power ABSORBED at the CP (qsetp written x -1)")
+                                      "reactive power ABSORBED at the POC (qsetp written x -1)")
                     self.app.PrintPlain("    " + self.notes[-1])
                     r = self._run_point(case, p_pu)
                 else:
                     self.qsign = 1
                     self.notes.append("Station controller Q sign detected: qsetp positive = "
-                                      "reactive power supplied at the CP")
+                                      "reactive power supplied at the POC")
                     self.app.PrintPlain("    " + self.notes[-1])
         return r
 
@@ -282,12 +273,12 @@ class Plant:
              "xnet_usetp": float(self.xnet.usetp), "p_final_pu": p_pu}
         if not ok:
             return r
-        p1 = attr(self.cp_brk, "m:Psum:bus1", 0.0) * self.f_p
-        q1 = attr(self.cp_brk, "m:Qsum:bus1", 0.0) * self.f_q
+        p1 = attr(self.poc_brk, "m:Psum:bus1", 0.0) * self.f_p
+        q1 = attr(self.poc_brk, "m:Qsum:bus1", 0.0) * self.f_q
         if self.orientation is None and p_pu >= 0.5 and abs(p1) > 0.1 * p_pu * self.pmax:
             self.orientation = 1 if p1 > 0 else -1
         s = self.orientation or 1
-        r.update(u_cp=attr(self.cp_bb, "m:u"), p_cp_mw=s * p1, q_cp_mvar=s * q1)
+        r.update(u_poc=attr(self.poc_bb, "m:u"), p_poc_mw=s * p1, q_poc_mvar=s * q1)
         units = ec.generating_units(self.app, self.patterns)
         load = [(attr(g, "c:loading", 0.0), g.loc_name) for g in units]
         bb = self.rp.get("inverter_u_busbars")
@@ -325,19 +316,13 @@ class Plant:
                 ss.append((math.hypot(pp, qq), g.loc_name, pp, qq))
                 i_ka, un = attr(g, "m:I:bus1"), _terminal_kv(g)
                 ug = attr(g, "m:u1:bus1", attr(g, "m:u:bus1"))
-                n = float(getattr(g, "ngnum", 1) or 1)        # parallel converters in the element
-                pc, qc = pg * to_mega(g, "m:Psum:bus1") / n, qg * to_mega(g, "m:Qsum:bus1") / n
                 if i_ka is not None and un:
-                    ika = float(i_ka) * to_kilo(g, "m:I:bus1")
-                    ii.append((ika / (sn / (math.sqrt(3) * un)), g.loc_name, "m:I:bus1 / Ir",
-                               ika * 1000.0 / n, pc, qc))
+                    ii.append((float(i_ka) * to_kilo(g, "m:I:bus1")
+                               / (sn / (math.sqrt(3) * un)), g.loc_name, "m:I:bus1 / Ir"))
                 elif ug:
-                    ii.append((math.hypot(pp, qq) / float(ug), g.loc_name, "S / U", None, pc, qc))
+                    ii.append((math.hypot(pp, qq) / float(ug), g.loc_name, "S / U"))
         if ii:
-            top = max(ii, key=lambda x: x[0])
-            (r["unit_imax_pu"], r["unit_imax_name"], r["unit_imax_basis"], r["unit_imax_a"],
-             r["unit_imax_p_mw"], r["unit_imax_q_mvar"]) = top
-            r["unit_imax_s_mva"] = math.hypot(top[4], top[5])
+            r["unit_imax_pu"], r["unit_imax_name"], r["unit_imax_basis"] = max(ii)
         elif load:
             # no rating in the model: apparent power loading as before (flagged)
             r["unit_imax_pu"] = r["unit_loading_max_pct"] / 100.0
@@ -355,24 +340,23 @@ class Plant:
         return r
 
     def acceptable(self, case, r):
-        """Converged, CP voltage on target, the P asked delivered, Q requirement
+        """Converged, POC voltage on target, the P asked delivered, Q requirement
         met, every inverter terminal voltage within the inverter band and no
         inverter current above its limit (used by the P search and the Pmax
         search; as the "requirement fulfilled" of the DNV memos)."""
-        if not r.get("converged") or r.get("p_cp_mw") is None:
+        if not r.get("converged") or r.get("p_poc_mw") is None:
             return False
-        if abs(r["u_cp"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
+        if abs(r["u_poc"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
             return False
         ptol = float(self.rp.get("p_tol_frac_pmax", 0.001)) * self.pmax
-        if abs(r["p_cp_mw"] - r["p_final_pu"] * self.pmax) > ptol:
+        if abs(r["p_poc_mw"] - r["p_final_pu"] * self.pmax) > ptol:
             return False                     # P must follow the setpoint (both ways)
         tol = float(self.rp.get("q_tol_mvar", 0.01))   # one-sided, solver accuracy
-        q, mode = r["q_cp_mvar"], case["q_mode"]
-        q_req = case.get("q_req", case["q_target"])      # required (Points: the profile at P)
+        q, mode = r["q_poc_mvar"], case["q_mode"]
         if mode == "max_lagging":
-            q_ok = q >= q_req * self.pmax - tol
+            q_ok = q >= case["q_target"] * self.pmax - tol
         elif mode == "max_leading":
-            q_ok = q <= q_req * self.pmax + tol
+            q_ok = q <= case["q_target"] * self.pmax + tol
         elif mode == "min_0.2_lagging":
             q_ok = q >= 0.2 * self.pmax - tol
         elif mode in ("zero",):
@@ -404,31 +388,30 @@ class Plant:
     def limit_reached(self, case, p_pu, r):
         """Short name of the first limit reached at this point, or None:
         Umax / Umin / Imax / Smax at the inverters, P not held, U not reached."""
-        if not r.get("converged") or r.get("p_cp_mw") is None:
+        if not r.get("converged") or r.get("p_poc_mw") is None:
             return "not converged"
-        if abs(r["u_cp"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
-            return "U at the CP not reached"
-        if abs(r["p_cp_mw"] - p_pu * self.pmax) > float(self.rp.get("p_tol_frac_pmax", 0.001)) * self.pmax:
+        if abs(r["u_poc"] - case["u"]) > 2 * float(self.rp.get("u_tol_pu", 0.001)):
+            return "U at the POC not reached"
+        if abs(r["p_poc_mw"] - p_pu * self.pmax) > float(self.rp.get("p_tol_frac_pmax", 0.001)) * self.pmax:
             return "P not held"
         v = self.inverter_violation(r)
         if v:
             return v.split()[1]                      # "inverter Umax ..." -> "Umax"
         return None
 
-    def capability(self, case, p_pu, sign, qmax=None):
+    def capability(self, case, p_pu, sign):
         """
         Highest Q in one direction (sign +1 lagging, -1 leading) at the case
         voltage and P = p_pu, with every inverter limit held: bisection on the
-        Q requested, from 0 to qmax (default sweep_q_request) x Pmax,
-        capability_iter steps.
+        Q requested, from 0 to sweep_q_request x Pmax, capability_iter steps.
         Returns (Q reached [Mvar] or None, what stops it, results there).
         """
-        qmax = float(self.rp.get("sweep_q_request", 0.60) if qmax is None else qmax)
+        qmax = float(self.rp.get("sweep_q_request", 0.60))
         trial = lambda q: self.run_point(dict(case, q_target=sign * q), p_pu)
         r = trial(qmax)
         lim = self.limit_reached(case, p_pu, r)
         if lim is None:
-            return r["q_cp_mvar"], "Q limit of the plant / request", r
+            return r["q_poc_mvar"], "Q limit of the plant / request", r
         lo, hi, best, stop = 0.0, qmax, None, lim
         for _ in range(int(self.rp.get("capability_iter", 7))):
             mid = 0.5 * (lo + hi)
@@ -442,7 +425,7 @@ class Plant:
             r0 = trial(0.0)
             if self.limit_reached(case, p_pu, r0) is None:
                 best = r0
-        return (best["q_cp_mvar"] if best else None), stop, best
+        return (best["q_poc_mvar"] if best else None), stop, best
 
     def case_capability(self, case, r):
         """Q range reachable at the case point (U and the P reached), inverter
@@ -488,129 +471,50 @@ class Plant:
         r2["p_final_pu"] = p_red
         return f"{stop2}; P reduced to {p_red * 100:.1f} % (footnote {near['footnote']})", r2
 
-    def warn(self, text, say=None):
-        """A warning: printed (PrintWarn) and kept for the manifest / results.json."""
-        if text not in self.warnings:
-            self.warnings.append(text)
-        (say or getattr(self.app, "PrintWarn", None) or self.app.PrintPlain)("    WARNING: " + text)
-
     def run_case(self, case):
         """
-        One case. Case 11 (Q at least 0.20 Pmax lagging): see run_case_11.
-        With a footnote that allows a P reduction: if the case does not pass at
-        its P, |P| is reduced only as far as needed (bisection between the
-        floor of the footnote, or p_search_min where it has none, and the case
-        P); the case is left at the highest |P| that passes. With
-        reduce_p_for_current_only (default) P is NOT reduced when the case
-        fails on the converter terminal VOLTAGE at full P: the footnotes allow
-        a reduction for the current limit (I and S of the converters) only.
+        One case. With a footnote that allows a P reduction: if the case does
+        not pass at its P, bisection between the lowest allowed P and the
+        case P for the highest P that passes; the case is left at that P.
         """
-        if case["q_mode"] == "min_0.2_lagging" and self.rp.get("case_11_method", "max_q") == "max_q":
-            return self.run_case_11(case)
-        if case["group"] == "six" and abs(case["q_target"]) > abs(case.get("q_req", case["q_target"])) + 1e-9:
-            return self.run_point_max_q(case)
         r = self.run_point(case, case["p"])
         flags, steps = [], 0
         if case["p_reduction_allowed"] and not self.acceptable(case, r):
-            why = self.limit_reached(case, case["p"], r)
-            if why in ("Umax", "Umin") and self.rp.get("reduce_p_for_current_only", True):
-                flags.append(f"converter {why} at full P: no P reduction (the footnote allows "
-                             "it for the converter current limit only)")
+            lo = case["p_min"] if case["p_min"] is not None else float(self.rp.get("p_search_min", 0.5))
+            hi, best = case["p"], None
+            r_lo = self.run_point(case, lo)
+            steps += 1
+            if self.acceptable(case, r_lo):
+                best = (lo, r_lo)
+                for _ in range(int(self.rp.get("p_search_iter", 8))):
+                    mid = 0.5 * (lo + hi)
+                    r_mid = self.run_point(case, mid)
+                    steps += 1
+                    if self.acceptable(case, r_mid):
+                        lo, best = mid, (mid, r_mid)
+                    else:
+                        hi = mid
+                r = self.run_point(case, best[0])         # leave the case at the result
+                steps += 1
+                flags.append(f"P reduced to {best[0] * 100:.1f} % Pmax (footnote {case['footnote']})")
             else:
-                r, steps = self._reduce_p(case, r, flags)
-        return self._finish(case, r, flags, steps)
-
-    def _finish(self, case, r, flags, steps):
-        r["p_reduced"] = abs(r.get("p_final_pu", case["p"])) < abs(case["p"]) - 1e-9
+                r = r_lo
+                flags.append(f"requirement not met even at the lowest P tried "
+                             f"({lo * 100:.1f} % Pmax)")
+        r["p_reduced"] = r["p_final_pu"] < case["p"] - 1e-9
         r["p_search_steps"] = steps
         if not r.get("converged"):
-            flags.append("load flow did not converge / CP voltage not reached")
+            flags.append("load flow did not converge / POC voltage not reached")
         r["flags"] = " | ".join(flags)
         return r
 
-    def _reduce_p(self, case, r, flags):
-        """Bisection on |P| between the footnote floor and the case P for the
-        highest |P| that passes. Returns (results there, load flows run)."""
-        steps = 0
-        sgn = -1.0 if case["p"] < 0 else 1.0            # charging: P negative, |P| reduced
-        floor = case["p_min"] if case["p_min"] is not None else float(self.rp.get("p_search_min", 0.5))
-        lo = sgn * floor
-        hi, best = case["p"], None
-        r_lo = self.run_point(case, lo)
-        steps += 1
-        if not self.acceptable(case, r_lo):
-            r_lo["at_search_bound"] = case["p_min"] is None
-            flags.append(f"requirement not met even at the lowest P tried ({lo * 100:.1f} % Pmax)")
-            return r_lo, steps
-        best = (lo, r_lo)
-        for _ in range(int(self.rp.get("p_search_iter", 8))):
-            mid = 0.5 * (lo + hi)
-            r_mid = self.run_point(case, mid)
-            steps += 1
-            if self.acceptable(case, r_mid):
-                lo, best = mid, (mid, r_mid)
-            else:
-                hi = mid
-        r = self.run_point(case, best[0])               # leave the case at the result
-        steps += 1
-        r["at_search_bound"] = case["p_min"] is None and abs(best[0] - sgn * floor) < 1e-9
-        flags.append(f"P reduced to {best[0] * 100:.1f} % Pmax (footnote {case['footnote']})"
-                     + (" at the search bound p_search_min" if r["at_search_bound"] else ""))
-        return r, steps
 
-    def run_point_max_q(self, case):
-        """
-        Points 1-6: requested at the maximum leading / lagging Q/Pmax of the
-        NBNL table (q_target, 0.33). Where a converter limit stops the plant
-        before that, the highest Q with every limit held is taken (bisection);
-        the point passes when that Q meets the requirement of Art. 3.19 lid 5,
-        6 at its P (q_req). P is not reduced.
-        """
-        flags = []
-        r = self.run_point(case, case["p"])
-        if not self.acceptable(dict(case, q_req=case["q_target"]), r):
-            sign = 1 if case["q_target"] > 0 else -1
-            q, stop, best = self.capability(case, case["p"], sign, qmax=abs(case["q_target"]))
-            if best is not None:
-                r = self.run_point(dict(case, q_target=best["q_setpoint_mvar"] / self.pmax), case["p"])
-                flags.append(f"highest Q {q:.2f} Mvar ({q / self.pmax:+.3f} Pmax, limited by {stop}); "
-                             f"required {case['q_req']:+.3f} Pmax at this P")
-        return self._finish(case, r, flags, 0)
-
-    def run_case_11(self, case):
-        """
-        Case 11 (U 0.90 pu, Q at least 0.20 Pmax lagging): at |P| = 1.00 the
-        highest lagging Q up to the case's maximum lagging Q (0.33 Pmax) with
-        every converter limit held (bisection on the Q requested). It passes
-        when that Q is at least 0.20 Pmax; the case is left there. Only if Q
-        stays below 0.20 Pmax at full P, |P| is reduced (footnote 2) until
-        Q = 0.20 Pmax is reached.
-        """
-        flags, steps = [], 0
-        tol = float(self.rp.get("q_tol_mvar", 0.01))
-        q, stop, best = self.capability(case, case["p"], 1, qmax=abs(case["q_target"]))
-        if best is not None and q is not None and q >= 0.2 * self.pmax - tol:
-            c2 = dict(case, q_target=best["q_setpoint_mvar"] / self.pmax)
-            r = self.run_point(c2, case["p"])
-            flags.append(f"highest lagging Q at full P {q:.2f} Mvar ({q / self.pmax:.3f} Pmax"
-                         + ("" if stop.startswith("Q limit") else f", limited by {stop}") + ")")
-            return self._finish(case, r, flags, steps)
-        c2 = dict(case, q_target=0.2)
-        r = self.run_point(c2, case["p"])
-        flags.append("Q below 0.20 Pmax at full P"
-                     + (f" ({q:.2f} Mvar, limited by {stop})" if q is not None else ""))
-        if case["p_reduction_allowed"] and not self.acceptable(c2, r):
-            r, steps = self._reduce_p(c2, r, flags)
-        return self._finish(case, r, flags, steps)
-
-
-    def check_controls(self, p_ref, say, charging=False):
+    def check_controls(self, p_ref, say):
         """
         Before any case: the generating units are found and their results
-        read, and P at the CP follows the power-frequency controller setpoint
+        read, and P at the POC follows the power-frequency controller setpoint
         (load flow "Active Power Control: According to Secondary Control").
-        Two load flows at U 1.0 pu, Q 0: P = 50 % and 25 % of p_ref; with
-        charging a third at -25 %: P must follow a negative setpoint.
+        Two load flows at U 1.0 pu, Q 0: P = 50 % and 25 % of p_ref.
         """
         units = ec.generating_units(self.app, self.patterns)
         if not units:
@@ -637,33 +541,17 @@ class Plant:
             raise RuntimeError("Check load flows (U 1.0 pu, Q 0, P 50 % / 25 % of "
                                f"{p_ref:.3f} MW) did not converge.")
         dset = 0.25 * p_ref
-        dp = r1["p_cp_mw"] - r2["p_cp_mw"]
-        say(f"    Check: P setpoint {0.5 * p_ref:.3f} / {0.25 * p_ref:.3f} MW -> P at the CP "
-            f"{r1['p_cp_mw']:.3f} / {r2['p_cp_mw']:.3f} MW")
+        dp = r1["p_poc_mw"] - r2["p_poc_mw"]
+        say(f"    Check: P setpoint {0.5 * p_ref:.3f} / {0.25 * p_ref:.3f} MW -> P at the POC "
+            f"{r1['p_poc_mw']:.3f} / {r2['p_poc_mw']:.3f} MW")
         if abs(dp - dset) > 0.1 * dset:
             raise RuntimeError(
-                f"P at the CP does not follow the P setpoint of the power-frequency "
+                f"P at the POC does not follow the P setpoint of the power-frequency "
                 f"controller '{self.pfc.loc_name}' (setpoint {0.5 * p_ref:.3f} -> "
-                f"{0.25 * p_ref:.3f} MW, P at the CP {r1['p_cp_mw']:.3f} -> "
-                f"{r2['p_cp_mw']:.3f} MW). In the base case's load flow command set "
+                f"{0.25 * p_ref:.3f} MW, P at the POC {r1['p_poc_mw']:.3f} -> "
+                f"{r2['p_poc_mw']:.3f} MW). In the base case's load flow command set "
                 "'Active Power Control: According to Secondary Control' and check that the "
                 "power-frequency controller holds the inverters (elements.pfc_ctrl).")
-        if charging:
-            self.pmax = p_ref
-            try:
-                r3 = self._run_point(probe, -0.25)
-            finally:
-                self.pmax = save
-            ok3 = r3.get("converged") and r3.get("p_cp_mw") is not None
-            say(f"    Check: charging, P setpoint {-0.25 * p_ref:.3f} MW -> P at the CP "
-                + (f"{r3['p_cp_mw']:.3f} MW" if ok3 else "not converged"))
-            if not ok3 or abs(r3["p_cp_mw"] + 0.25 * p_ref) > 0.1 * dset:
-                raise RuntimeError(
-                    "Charging: P at the CP does not follow a negative P setpoint of "
-                    f"'{self.pfc.loc_name}' ({-0.25 * p_ref:.3f} MW). Allow negative active "
-                    "power in the generating units (the P limits / minimum active power of "
-                    "the static generators or their capability) or set "
-                    "reactive_power.charging: false in eon_config.yaml.")
         if self.rp.get("inverter_u_busbars") and r1.get("unit_u_max_pu") is None:
             raise RuntimeError(f"No busbar matches inverter_u_busbars "
                                f"{self.rp.get('inverter_u_busbars')!r}.")
@@ -678,29 +566,27 @@ class Plant:
         say(f"    Check: inverter terminal voltage {r1['unit_u_min_pu']:.3f}-"
             f"{r1['unit_u_max_pu']:.3f} pu, Imax {r1['unit_imax_pu']:.2f} pu at "
             f"{0.5 * p_ref:.3f} MW: results read")
-        # The highest and lowest CP voltage of the cases at almost no P and Q:
+        # The highest and lowest PCC voltage of the cases at almost no P and Q:
         # if the inverter terminals are already outside their band, no Pmax
         # can pass (transformer ratio / tap position, e.g. 23/0.42 kV at
-        # nominal tap with 0.4 kV inverters: 1.10 pu at the CP -> 1.155 pu)
+        # nominal tap with 0.4 kV inverters: 1.10 pu at the PCC -> 1.155 pu)
         self.pmax = p_ref
         try:
-            for u_cp in (1.10, 0.85):
-                rr = self._run_point({"u": u_cp, "q_target": 0.0}, 0.01)
+            for u_pcc in (1.10, 0.85):
+                rr = self._run_point({"u": u_pcc, "q_target": 0.0}, 0.01)
                 if not rr.get("converged") or rr.get("unit_u_max_pu") is None:
                     continue
                 v = self.inverter_violation(dict(rr, unit_imax_pu=None))
-                say(f"    Check: CP {u_cp:.2f} pu, P ~0, Q 0 -> inverter terminal voltage "
+                say(f"    Check: PCC {u_pcc:.2f} pu, P ~0, Q 0 -> inverter terminal voltage "
                     f"{rr['unit_u_min_pu']:.3f}-{rr['unit_u_max_pu']:.3f} pu")
                 if v:
                     raise RuntimeError(
-                        f"At a CP voltage of {u_cp:.2f} pu with almost no P and Q, {v}: "
+                        f"At a PCC voltage of {u_pcc:.2f} pu with almost no P and Q, {v}: "
                         "no Pmax can pass the cases at this voltage. The transformer taps put "
-                        "the converter terminals outside their band "
-                        "(plant.converter_u_range_pu). Set up the base case as the plant is "
-                        "operated: the OLTC in automatic voltage control and 'Automatic tap "
-                        "adjustment of transformers' ticked in the load flow command (ComLdf), "
-                        "and the fixed taps of the other transformers at their operating "
-                        "position.")
+                        "the inverter terminals outside their band (e.g. a 23/0.42 kV "
+                        "transformer at nominal tap with 0.4 kV inverters). Set the taps in "
+                        "the base case or in eon_config.yaml (elements.tap_positions), e.g. "
+                        "two positions above nominal as in the Ridderkerk memo.")
         finally:
             self.pmax = save
 
@@ -735,77 +621,6 @@ class Plant:
             say("    Taps set: " + ", ".join(done))
         return done
 
-    def check_model(self, say):
-        """
-        Before the cases (printed, in the manifest and results.json): the
-        converters found, their rated current Ir = Sr / (sqrt(3) x Un) per
-        converter (sgn, terminal nominal voltage) and the installed apparent
-        power. With plant.converter_ir_a set the run stops if a converter
-        differs from it by more than 1 A (wrong rating or voltage in the model).
-        Nothing in the model is changed.
-        """
-        out = {"n_converters": 0, "converter_ir_a": [], "installed_mva": None}
-        irs, tot = [], 0.0
-        for g in ec.generating_units(self.app, self.patterns):
-            try:
-                sr = float(getattr(g, "sgn")) * to_mega(g, "sgn")
-            except Exception:
-                continue
-            n = int(getattr(g, "ngnum", 1) or 1)
-            out["n_converters"] += n
-            tot += sr * n
-            un = _terminal_kv(g)
-            if un:
-                irs.append((sr / (math.sqrt(3) * un) * 1000.0, g.loc_name, sr, un))
-        out["installed_mva"] = round(tot, 3) if tot else None
-        if irs:
-            out["converter_ir_a"] = sorted({round(i, 1) for i, *_ in irs})
-            say(f"    Check: {out['n_converters']} converter(s), {tot:.2f} MVA installed, rated "
-                f"current Ir = {', '.join(f'{v:g}' for v in out['converter_ir_a'])} A "
-                f"(e.g. {irs[0][2]:g} MVA at {irs[0][3] * 1000:g} V)")
-            ir_req = self.rp.get("inverter_ir_a")
-            if ir_req:
-                bad = [(n, i) for i, n, *_ in irs if abs(i - float(ir_req)) > 1.0]
-                if bad:
-                    raise RuntimeError(
-                        f"Converter rated current is not {float(ir_req):g} A "
-                        "(plant.converter_ir_a): "
-                        + ", ".join(f"{n} {i:.1f} A" for n, i in bad[:10])
-                        + (f" (+{len(bad) - 10} more)" if len(bad) > 10 else "")
-                        + ". Check the rating (sgn) and the terminal nominal voltage of the "
-                          "converters in the model.")
-            if len(out["converter_ir_a"]) > 1:
-                self.warn("the converters have different rated currents: "
-                          + ", ".join(f"{v:g} A" for v in out["converter_ir_a"]), say)
-        self.model_checks = out
-        return out
-
-    def branch_loading(self):
-        """
-        Highest loading [%] per transformer type and per line / cable type in the
-        active load flow, as PowerFactory computes it (c:loading: transformers
-        against their rating, lines and cables against the rated current of the
-        type x parallel circuits). Keys tx_<type>_pct and cab_<type>_pct; the
-        converters' own LV cables (below 1 kV) are left out.
-        """
-        out = {}
-        for cls, kind in (("ElmTr2", "tx"), ("ElmTr3", "tx"), ("ElmLne", "cab")):
-            for o in self.app.GetCalcRelevantObjects(f"*.{cls}") or []:
-                if getattr(o, "outserv", 0):
-                    continue
-                if kind == "cab":
-                    u = _terminal_kv(o)
-                    if u is not None and u < 1.0:
-                        continue
-                c = attr(o, "c:loading")
-                if c is None:
-                    continue
-                typ = getattr(o, "typ_id", None)
-                name = (typ.loc_name if typ is not None else o.loc_name).strip()
-                key = f"{kind}_{safe_key(name)}_pct"
-                out[key] = max(out.get(key, float("-inf")), float(c))
-        return out
-
     def unit_rating_mw(self):
         """Installed capacity: plant.installed_mw, else the sum of the in-service
         generating unit ratings (sgn x ngnum) converted to MVA, or None."""
@@ -829,39 +644,32 @@ class Plant:
             if not self.acceptable(case, r):
                 why = (f"{case['id']} (U {case['u']:.3f}, P {case['p'] * 100:.0f} %, "
                        f"{case['q_mode']})")
-                if r.get("converged") and r.get("p_cp_mw") is not None:
+                if r.get("converged") and r.get("p_poc_mw") is not None:
                     v = self.inverter_violation(r)
                     why += (f": {v}" if v else
-                            f": P {r['p_cp_mw']:.3f} MW (set {r['p_final_pu'] * pmax:.3f}), "
-                            f"Q {r['q_cp_mvar']:.3f} Mvar (required "
-                            f"{case['q_target'] * pmax:+.3f}), U {r['u_cp']:.4f} pu")
+                            f": P {r['p_poc_mw']:.3f} MW (set {r['p_final_pu'] * pmax:.3f}), "
+                            f"Q {r['q_poc_mvar']:.3f} Mvar (required "
+                            f"{case['q_target'] * pmax:+.3f}), U {r['u_poc']:.4f} pu")
                 else:
                     why += ": load flow not converged"
                 return False, why
         return True, None
 
-    def search_pmax(self, rfg_cases, say, no_reduction=False):
+    def search_pmax(self, rfg_cases, say):
         """
         Highest Pmax at which every RfG case passes (as the DNV memos: the
         dispatch raised until a limit is reached, e.g. the inverter terminal
         voltage in case 7). Upper bound: pmax_search.max_mw, else the
         installed capacity. Lower bound: pmax_search.min_mw, else 5 % of the
         upper bound, halved until it passes (down to 1 % of the upper bound).
-        Bisection to tol_mw (default 0.01 MW), or with resolution_mw on that
-        grid, the result rounded down to it, then a scan of scan_above_mw
+        Bisection to tol_mw (default 0.01 MW), then a scan of scan_above_mw
         (default 2 MW) above the result in steps of scan_step_mw (0.25 MW)
         for a higher Pmax that passes (pass / fail not monotonic, e.g. taps).
         The bracket (last pass, first fail) is kept in self.bracket; the last
         pass is Pmax.
         """
         ps = self.cfg.get("pmax_search") or {}
-        # reference case: not an RfG case; the requirement is for discharging
-        rfg_cases = [c for c in rfg_cases if not ec.is_reference(c)
-                     and ec.mode_of(c) == "discharging"]
-        res = float(ps.get("resolution_mw") or 0.0)    # grid of the result, rounded down
-        if no_reduction:
-            # sensitivity: no active power reduction allowed anywhere (floors 1.00)
-            rfg_cases = [dict(c, p_reduction_allowed=False, p_min=None) for c in rfg_cases]
+        rfg_cases = [c for c in rfg_cases if c["id"] != "N"]   # reference case: not an RfG case
         hi = ps.get("max_mw") or self.unit_rating_mw()
         if not hi:
             raise RuntimeError("Upper bound for the Pmax search unknown: set "
@@ -893,19 +701,6 @@ class Plant:
                                f"({why_lo}). Check the model (taps, setpoints) or "
                                f"lower pmax_search.min_mw.")
         def bisect(lo, hi, limiting):
-            if res > 0:
-                # on the grid of resolution_mw: the result is a multiple of it,
-                # rounded down (lo passes; values below it are taken to pass)
-                i_lo = math.floor(lo / res + 1e-9)
-                i_hi = math.ceil(hi / res - 1e-9)
-                while i_hi - i_lo > 1:
-                    mid = (i_lo + i_hi) // 2
-                    ok, why = trial(round(mid * res, 6))
-                    if ok:
-                        i_lo = mid
-                    else:
-                        i_hi, limiting = mid, why
-                return round(i_lo * res, 6), round(i_hi * res, 6), limiting
             while hi - lo > tol:
                 mid = 0.5 * (lo + hi)
                 ok, why = trial(mid)
@@ -928,7 +723,7 @@ class Plant:
             say(f"    Scan above {lo:.4f} MW (step {step:g} MW, up to +{scan:g} MW)")
             k = 1
             while k * step <= scan + 1e-9 and lo + k * step < top:
-                trial(round(lo + k * step, 6))
+                trial(lo + k * step)
                 k += 1
             best = max(p for p, ok, _ in log if ok)
             if best > lo + 1e-9:
@@ -936,8 +731,6 @@ class Plant:
                 hi2, lim2 = min(fails) if fails else (top, limiting)
                 say(f"    A higher Pmax passes ({best:.4f} MW): refined up to {hi2:.4f} MW")
                 lo, hi, limiting = bisect(best, hi2, lim2)
-        if res > 0:
-            lo = round(math.floor(lo / res + 1e-9) * res, 6)
         below = sorted(p for p, ok, _ in log if not ok and p < lo)
         self.non_monotonic = below
         if below:
@@ -948,43 +741,12 @@ class Plant:
         return lo, limiting, log, None
 
 
-def find_cp_source(app, name):
-    """The voltage source at the CP by name: ElmVac (AC voltage source) or ElmXnet."""
-    hits = [o for cls in ("ElmVac", "ElmXnet")
-            for o in [ec.find_element(app, cls, name, required=False)] if o is not None]
-    if not hits:
-        raise RuntimeError(f"No AC voltage source (ElmVac) or external grid (ElmXnet) named "
-                           f"'{name}' in the network model (elements.cp_source).")
-    if len(hits) > 1:
-        raise RuntimeError(f"Both an ElmVac and an ElmXnet are named '{name}': rename one.")
-    if getattr(hits[0], "outserv", 0):
-        raise RuntimeError(f"{hits[0].GetClassName()} '{name}' (elements.cp_source) is out of service.")
-    return hits[0]
-
-
-def safe_key(name):
-    """A type name as a field / JSON key: letters, digits, '.', '-', '_'."""
-    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(name)).strip("_") or "x"
-
-
-def case_key(c_or_text):
-    """Case key of results.json: 'C07' / 'C07-CH' / 'C07 (U 1.100 ...' -> '07', 'P1' -> 'P1'."""
-    t = (c_or_text.get("id") if isinstance(c_or_text, dict) else str(c_or_text or "")).split()
-    if not t:
-        return None
-    cid = t[0].split(ec.CHARGING_SUFFIX)[0]
-    return cid[1:] if cid.startswith("C") else cid
-
-
 def row_for(case, r):
-    row = {"id": case["id"], "group": case["group"], "mode": ec.mode_of(case),
-           "case": case.get("case"),
+    row = {"id": case["id"], "group": case["group"], "case": case.get("case"),
            "name": case["name"], "u_target": case["u"], "p_target": case["p"],
            "q_mode": case["q_mode"], "q_target_pu": case["q_target"],
-           "q_req_pu": case.get("q_req", case["q_target"]),
            "footnote": case["footnote"], "p_min_allowed": case["p_min"]}
     row.update({k: r.get(k) for k in FIELDS if k not in row})
-    row.update({k: v for k, v in r.items() if k.startswith(("tx_", "cab_"))})
     return row
 
 
@@ -1004,14 +766,12 @@ def _run(app):
     app.PrintPlain("=" * 72)
     cfg, req, table = ec.load_config(__file__)
     cases = ec.case_list(cfg, req, table)
+    pl = Plant(app, cfg)
     n_rfg = sum(c["group"] == "rfg" for c in cases)
     n_six = sum(c["group"] == "six" for c in cases)
     n_sw = len(cases) - n_rfg - n_six
-    charging = ec.charging_on(cfg)
-    app.PrintPlain(f"  CP {ec.cp_kv(cfg):g} kV, case table '{table}', "
-                   f"module {str(cfg['plant'].get('module', 'ppm')).upper()}")
-    app.PrintPlain(f"  Cases: {n_rfg} RfG, {n_six} P-Q profile points, {n_sw} sweep points"
-                   + (" (discharging and charging)" if charging else " (discharging)") + "\n")
+    app.PrintPlain(f"  POC {cfg['plant']['poc_voltage_kv']:g} kV, case table '{table}'")
+    app.PrintPlain(f"  Cases: {n_rfg} RfG, {n_six} six-point, {n_sw} sweep points\n")
 
     study = app.GetProjectFolder("study")
     scen_root = app.GetProjectFolder("scen")
@@ -1023,8 +783,6 @@ def _run(app):
     base.Activate()
     base_scen = app.GetActiveScenario()
     base.Deactivate()
-    pl = Plant(app, cfg)
-    app.PrintPlain(f"  CP source  : {pl.xnet.GetClassName()} '{pl.xnet.loc_name}'")
 
     tag = ec.make_run_tag()
     sc_folder = study.CreateObject("IntFolder", tag)
@@ -1043,8 +801,8 @@ def _run(app):
         sc.Activate()
         if scen is not None:
             scen.Activate()
-        say = app.PrintPlain if name.startswith("EON Pmax") or name == "EON checks" else None
-        pl.apply_taps(say)
+        pl.apply_taps(app.PrintPlain if name.startswith("EON Pmax") or name == "EON checks"
+                      else None)
         return sc, scen
 
     def close_case(sc, scen):
@@ -1057,7 +815,7 @@ def _run(app):
 
     # --- Step 1: Pmax --------------------------------------------------------
     pmax_info = {"mode": "given", "pmax_mw": pl.pmax}
-    model, sens = None, None
+    model = None
     if SETUP_ONLY and pl.pmax is None:
         raise RuntimeError("SETUP_ONLY needs a value in plant.pmax_mw (no search).")
     if not SETUP_ONLY:
@@ -1065,36 +823,16 @@ def _run(app):
         try:
             p_ref = pl.pmax or pl.unit_rating_mw() or 1.0
             app.PrintPlain("  Checks (P control, generating unit results)")
-            pl.check_controls(p_ref, app.PrintPlain, charging)
-            pl.check_model(app.PrintPlain)
+            pl.check_controls(p_ref, app.PrintPlain)
             try:
                 model = model_summary(app, pl.patterns)
                 model["taps_base"] = tap_positions(app)
             except Exception as exc:
                 app.PrintWarn(f"    model summary not read: {exc}")
-            search_cases = [c for c in cases if c["group"] in ("rfg", "six")]
             if pl.pmax is None:
-                app.PrintPlain("\n  Step 1: Pmax search (highest Pmax at which every case and "
-                               "point passes, discharging)")
-                pmax, limiting, log, note = pl.search_pmax(search_cases, app.PrintPlain)
-            saved = {k: getattr(pl, k, None) for k in
-                     ("bracket", "search_tol", "search_hi", "non_monotonic")}
-            if (pl.cfg.get("pmax_search") or {}).get("no_reduction_sensitivity", False):
-                app.PrintPlain("\n  Sensitivity: Pmax search with NO active power reduction "
-                               "(all footnote floors 1.00; information only)")
-                keep = pl.pmax
-                try:
-                    pm0, lim0, _, _ = pl.search_pmax(search_cases, app.PrintPlain, no_reduction=True)
-                    sens = {"pmax_mw": pm0, "limiting_case": lim0}
-                    app.PrintPlain(f"  Pmax without P reduction = {pm0:.3f} MW"
-                                   + (f"   (limiting: {lim0})" if lim0 else ""))
-                except RuntimeError as exc:
-                    sens = {"pmax_mw": None, "limiting_case": None, "error": str(exc)}
-                    pl.warn(f"no-reduction sensitivity: {exc}")
-                finally:
-                    pl.pmax = keep
-                    for k, v in saved.items():
-                        setattr(pl, k, v)
+                app.PrintPlain("\n  Step 1: Pmax search (highest Pmax at which every RfG case passes)")
+                pmax, limiting, log, note = pl.search_pmax(
+                    [c for c in cases if c["group"] == "rfg"], app.PrintPlain)
         finally:
             close_case(sc, scen)
     if pmax_info["pmax_mw"] is None:
@@ -1103,8 +841,6 @@ def _run(app):
         installed = getattr(pl, "search_hi", None)
         contracted = cfg["plant"].get("contracted_pmax_mw")
         pmax_info = {"mode": "determined", "pmax_mw": pmax, "limiting_case": limiting,
-                     "limiting_case_id": case_key(limiting) if limiting else None,
-                     "resolution_mw": (cfg.get("pmax_search") or {}).get("resolution_mw"),
                      "note": note, "tol_mw": getattr(pl, "search_tol", None),
                      "last_pass_mw": last_pass, "first_fail_mw": first_fail,
                      "upper_bound_mw": installed,
@@ -1140,25 +876,16 @@ def _run(app):
                 r = pl.run_case(case)
                 if pl.rp.get("case_capability", False) and r.get("converged"):
                     pl.case_capability(case, r)
-                if r.get("converged"):
-                    r.update(pl.branch_loading())
-                tag_c = f"{case['id']} ({ec.mode_of(case)})"
-                if r.get("p_reduced") and case["q_target"] < 0:
-                    pl.warn(f"{tag_c}: P reduced to {abs(r['p_final_pu']) * 100:.1f} % Pmax in an "
-                            "absorption case (Q leading)")
-                if r.get("at_search_bound"):
-                    pl.warn(f"{tag_c}: P reduction reached the search bound p_search_min "
-                            f"({float(pl.rp.get('p_search_min', 0.5)) * 100:.0f} % Pmax)")
         except Exception as exc:
             r = {"converged": False, "flags": f"ERROR {exc}"}
         finally:
             close_case(sc, scen)
         rows.append(row_for(case, r))
-        q = r.get("q_cp_mvar")
-        app.PrintPlain(f"  {case['id']:7s} U {case['u']:.3f}  P {case['p'] * 100:6.1f} %  "
+        q = r.get("q_poc_mvar")
+        app.PrintPlain(f"  {case['id']:4s} U {case['u']:.3f}  P {case['p'] * 100:5.1f} %  "
                        f"{case['q_mode']:16s} -> "
                        + ("not converged" if not r.get("converged") else
-                          f"U {r['u_cp']:.4f}  P {r['p_cp_mw']:.3f} MW  Q {q:.3f} Mvar  "
+                          f"U {r['u_poc']:.4f}  P {r['p_poc_mw']:.3f} MW  Q {q:.3f} Mvar  "
                           f"inverter U {r.get('unit_u_min_pu', 0):.3f}-{r.get('unit_u_max_pu', 0):.3f} pu  "
                           f"Imax {r.get('unit_imax_pu', 0):.2f} pu")
                        + (f"   [{r['flags']}]" if r.get("flags") else ""))
@@ -1191,8 +918,7 @@ def _run(app):
 
     csv_path = os.path.join(out_dir, "eon_cases.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        extra = sorted({k for r in rows for k in r if k.startswith(("tx_", "cab_"))})
-        w = csv.DictWriter(f, fieldnames=FIELDS + extra)
+        w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
     manifest = {
@@ -1202,11 +928,8 @@ def _run(app):
         "requirements_file": cfg["requirements"]["file"], "case_table": table,
         "requirements": req, "reactive_power": cfg["reactive_power"],
         "elements": cfg["elements"], "qsetp_sign": pl.qsign, "notes": pl.notes,
-        "cp_bus1_orientation": pl.orientation, "setup_only": SETUP_ONLY,
-        "model": model, "charging": charging,
-        "points_covered": ec.points_covered(cfg),
-        "warnings": pl.warnings, "model_checks": getattr(pl, "model_checks", None),
-        "pmax_no_reduction": sens,
+        "poc_bus1_orientation": pl.orientation, "setup_only": SETUP_ONLY,
+        "model": model,
         "cases": cases,
     }
     with open(os.path.join(out_dir, "eon_manifest.json"), "w", encoding="utf-8") as f:
@@ -1214,57 +937,11 @@ def _run(app):
     app.PrintPlain("")
     app.PrintPlain("=" * 72)
     app.PrintPlain(f"  {len(rows)} case(s) written: {csv_path}")
-    if charging:
-        bad = [r["id"] for r in rows if r.get("mode") == "charging" and r["group"] in ("rfg", "six")
-               and (not r.get("converged") or "not met" in str(r.get("flags"))
-                    or "ERROR" in str(r.get("flags")))]
-        if bad:
-            app.PrintPlain("  Charging cases with a flag or not converged (no effect on Pmax, "
-                           "the requirement is for discharging): " + ", ".join(bad))
     if pl.orientation == -1:
-        app.PrintPlain("  CP breaker bus1 is load oriented: P and Q multiplied by -1 "
+        app.PrintPlain("  POC breaker bus1 is load oriented: P and Q multiplied by -1 "
                        "(export positive).")
-    if pl.warnings:
-        app.PrintPlain(f"  {len(pl.warnings)} warning(s): see the summary below / results.json")
+    app.PrintPlain("  Next: eon_2_reactive_power_check.py")
     app.PrintPlain("=" * 72)
-    if not SETUP_ONLY and (cfg.get("study") or {}).get("full", True):
-        full_study(app, cfg, out_dir, tag)
-    else:
-        app.PrintPlain("  Next: eon_2_reactive_power_check.py")
-
-
-def full_study(app, cfg, out_dir, tag):
-    """
-    After the cases (study.full: true): eon_2 (workbook, results.json,
-    results.xlsx and the summary), eon_4 (report figures) and, with
-    study.lf_plots, eon_6 (PowerFactory load flow plot per case and point).
-    Each step is reported; a failing step does not stop the others.
-    """
-    here = os.path.dirname(os.path.abspath(__file__))
-    res_dir = ec.results_dir(cfg, "results", tag)
-    st = cfg.get("study") or {}
-    steps = [("check, results.json / results.xlsx and summary", "eon_2_reactive_power_check",
-              lambda m: m.run(out_dir, os.path.join(res_dir, "eon_reactive_power.xlsx"))),
-             ("report figures", "eon_4_capability_figures",
-              lambda m: m.run(out_dir, os.path.join(res_dir, "Report figures")))]
-    if st.get("lf_plots", True):
-        steps.append(("load flow plots per case (graphics window must be open)", "eon_6_sld_export",
-                      lambda m: m.run(app, tag)))
-    for what, mod, fn in steps:
-        app.PrintPlain(f"\n  Full study: {what}")
-        try:
-            sys.modules.pop(mod, None)
-            sys.path.insert(0, here)
-            m = __import__(mod)
-            if hasattr(m, "_say"):
-                m._say = app.PrintPlain
-            if hasattr(m, "_warn"):
-                m._warn = app.PrintWarn
-            if hasattr(m, "e2"):
-                m.e2._say, m.e2._warn = app.PrintPlain, app.PrintWarn
-            fn(m)
-        except Exception as exc:
-            app.PrintWarn(f"  {what}: not completed ({exc}). Run {mod}.py on its own.")
 
 
 main()
