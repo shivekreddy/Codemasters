@@ -10,6 +10,7 @@ they are tested in EON\\tests.
 
 from __future__ import annotations
 
+import copy
 import fnmatch
 import os
 import re
@@ -47,13 +48,107 @@ def config_path(script_file: str) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(script_file)), CONFIG_NAME)
 
 
+# ------------------------------------------------------------------------------
+# Study settings. eon_config.yaml holds only the plant data and the names in the
+# PowerFactory model; everything else is fixed here, following NBNL PGMCVD 2.0
+# 4.2.8 (and ESMCVD 2.0 for an ESM). A section or key in eon_config.yaml with
+# the same name overrides a value below (see README, "Advanced settings").
+# ------------------------------------------------------------------------------
+DEFAULTS = {
+    "plant": {"module": "esm",            # esm | ppm | oppm
+              "module_type": "D",
+              "pmax_mw": None,             # null: determined by the Pmax search
+              "installed_mw": None,        # upper bound of the search (null: converter ratings)
+              "contracted_pmax_mw": None},
+    "requirements": {"file": "netherlands_RfG_reactive_power.yaml", "table": None},
+    "elements": {"inverters": None,       # null: every in-service ElmGenstat / ElmPvsys / ElmSym
+                 "tap_positions": {}},     # {}: taps and OLTC settings as in the base case
+    "paths": {"eon_run": None},
+    "pmax_search": {"min_mw": None, "max_mw": None, "tol_mw": None,
+                    "resolution_mw": 0.1,  # Pmax on a 0.1 MW grid, rounded down
+                    "scan_above_mw": 0.5, "scan_step_mw": 0.1,
+                    "no_reduction_sensitivity": True},
+    "reactive_power": {
+        # cases: NBNL PGMCVD 2.0 page 82, plus reference case 00
+        "reference_case": True, "split_case_13": False,
+        "charging": None,                 # null: on for an ESM (both modes, ESMCVD 2.0 4.1)
+        "footnote_095": None,             # null: footnotes as the NBNL table (cases 9, 10: 2)
+        # Points 1-6 (page 72): P low / medium; high covered by cases 1 and 2;
+        # requested at the maximum leading / lagging Q/Pmax of the NBNL table (0.33)
+        "six_point": True, "six_point_p": [0.10, 0.30, None], "six_point_u": 1.0,
+        "six_point_q": 0.33,
+        "case_11_method": "max_q",        # case 11 at the highest Q at full P
+        "reduce_p_for_current_only": True,  # footnotes: P reduced for the current limit only
+        # converter limits (eon_config.yaml plant.converter_*)
+        "inverter_u_range_pu": [0.90, 1.10], "inverter_imax_pu": 1.0, "inverter_smax_pu": 1.0,
+        "inverter_ir_a": None, "inverter_pq_curve": None,
+        "inverter_u_decimals": 3, "inverter_u_busbars": None,
+        # figures: capability lines (extra load flows)
+        "sweeps": False, "case_capability": False,
+        "sweep_pq_p": [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+        "sweep_uq_u": [0.85, 0.875, 0.90, 0.925, 0.95, 0.975, 1.00, 1.025, 1.05, 1.075, 1.10],
+        "sweep_q_request": 0.60, "capability_iter": 7,
+        # load flow loop and tolerances
+        "u_tol_pu": 0.001, "u_max_iter": 15, "p_search_min": 0.50, "p_search_iter": 8,
+        "q_tol_mvar": 0.01, "p_tol_frac_pmax": 0.001},
+    "figures": {"plant_capability": True, "inverter_capability": True, "case_capability": True},
+    "report": {"sld_diagram": None, "sld_format": "png"},
+    "element_check": {"study_folder": None},
+    "study": {"full": True, "lf_plots": True},
+}
+
+# simple keys of eon_config.yaml -> internal settings
+_SIMPLE = {("plant", "converter_u_range_pu"): ("reactive_power", "inverter_u_range_pu"),
+           ("plant", "converter_imax_pu"): ("reactive_power", "inverter_imax_pu"),
+           ("plant", "converter_smax_pu"): ("reactive_power", "inverter_smax_pu"),
+           ("plant", "converter_ir_a"): ("reactive_power", "inverter_ir_a")}
+# keys of earlier versions
+_LEGACY = {("plant", "poc_voltage_kv"): ("plant", "cp_voltage_kv"),
+           ("elements", "poc_busbar"): ("elements", "cp_busbar"),
+           ("elements", "poc_breaker"): ("elements", "cp_breaker"),
+           ("elements", "external_grid"): ("elements", "cp_source")}
+REQUIRED = {"plant": ("cp_voltage_kv",),
+            "elements": ("base_case", "cp_busbar", "cp_breaker", "cp_source", "station_ctrl",
+                         "pfc_ctrl"),
+            "paths": ("root",)}
+
+
+def with_defaults(user: dict) -> dict:
+    """eon_config.yaml merged over DEFAULTS (section by section)."""
+    out = copy.deepcopy(DEFAULTS)
+    for sec, val in (user or {}).items():
+        if isinstance(val, dict) and isinstance(out.get(sec), dict):
+            out[sec].update(val)
+        else:
+            out[sec] = val
+    for (s1, k1), (s2, k2) in list(_LEGACY.items()) + list(_SIMPLE.items()):
+        v = (out.get(s1) or {}).get(k1)
+        if v is not None and ((s1, k1) in _SIMPLE or (out.get(s2) or {}).get(k2) is None):
+            out.setdefault(s2, {})[k2] = v
+    return out
+
+
+def load_settings(script_file: str) -> dict:
+    """eon_config.yaml next to the script, with the defaults filled in."""
+    return with_defaults(load_yaml(config_path(script_file)))
+
+
+def check_settings(cfg: dict, where: str = CONFIG_NAME) -> None:
+    """Every required key present: one error that lists what is missing."""
+    miss = [f"{sec}.{k}" for sec, keys in REQUIRED.items() for k in keys
+            if (cfg.get(sec) or {}).get(k) in (None, "")]
+    if miss:
+        raise RuntimeError(f"Missing in {where}: " + ", ".join(miss) + ".")
+    lo, hi = [float(x) for x in cfg["reactive_power"]["inverter_u_range_pu"]]
+    if not 0.5 < lo < hi < 1.5:
+        raise RuntimeError(f"plant.converter_u_range_pu {lo}-{hi} is not a voltage band in pu.")
+
+
 def load_config(script_file: str) -> tuple[dict, dict, str]:
-    """(project config, requirements, case table name)."""
+    """(project config with the defaults filled in, requirements, case table name)."""
     cpath = config_path(script_file)
-    cfg = load_yaml(cpath)
-    for sec in ("plant", "requirements", "elements", "paths", "reactive_power"):
-        if sec not in cfg:
-            raise RuntimeError(f"Section '{sec}:' missing in {cpath}.")
+    cfg = with_defaults(load_yaml(cpath))
+    check_settings(cfg, cpath)
     rfile = cfg["requirements"]["file"]
     if not os.path.isabs(rfile):
         rfile = os.path.join(os.path.dirname(cpath), rfile)
@@ -209,8 +304,9 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     cases at 0.95 pu instead of the table's footnote 2 (as the Calypso report).
     A footnote with applies_below_kv is dropped at or above that CP voltage
     (footnote 3: case 13 then keeps |P| = 1.00 Pmax). reactive_power.six_point_q
-    sets a fixed |Q|/Pmax for Points 1-6 (e.g. 0.33 as the NBNL test table)
-    instead of the P-Q profile at their P.
+    sets the |Q|/Pmax REQUESTED at Points 1-6 (0.33: the maximum leading /
+    lagging Q/Pmax of the NBNL table); q_req is what Art. 3.19 lid 5, 6
+    REQUIRE at their P (e.g. 0.165 at 0.10 Pmax), the pass criterion.
     """
     module = str(cfg["plant"].get("module", "ppm")).lower()
     rp = cfg["reactive_power"]
@@ -248,7 +344,7 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
             cid = f"C{int(row['case']):02d}{suffix}"
             out.append({"id": cid, "group": "rfg", "mode": "discharging", "case": int(row["case"]),
                         "name": f"EON {cid} U{u:.3f} P{p * 100:.0f} {m}",
-                        "u": u, "p": p, "q_mode": m, "q_target": qt,
+                        "u": u, "p": p, "q_mode": m, "q_target": qt, "q_req": qt,
                         "footnote": fn, "p_reduction_allowed": red is not None,
                         "p_min": (red or {}).get("min_p")})
     rp_six = list(rp.get("six_point_p", [0.15, 0.40, 0.80])) if rp.get("six_point", False) else []
@@ -268,6 +364,7 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
                         "u": u6, "p": float(p), "q_mode": mode,
                         "q_target": (q_target(mode, u6, float(p)) if q6 is None else
                                      (-1.0 if mode == "max_leading" else 1.0) * abs(float(q6))),
+                        "q_req": q_target(mode, u6, float(p)),
                         "footnote": None,
                         "p_reduction_allowed": False, "p_min": None})
     if charging_on(cfg):

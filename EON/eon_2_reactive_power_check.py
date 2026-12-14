@@ -69,7 +69,7 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
         for r in csv.DictReader(f):
             for k in [k for k in r if k and "_poc" in k]:              # earlier versions: POC
                 r.setdefault(k.replace("_poc", "_cp"), r.pop(k))
-            for k in ("u_target", "p_target", "q_target_pu", "p_min_allowed", "u_cp",
+            for k in ("u_target", "p_target", "q_target_pu", "q_req_pu", "p_min_allowed", "u_cp",
                       "p_cp_mw", "q_cp_mvar", "p_setpoint_mw", "p_final_pu",
                       "unit_loading_max_pct", "unit_u_min_pu", "unit_u_max_pu", "unit_imax_pu",
                       "unit_smax_pu", "unit_smax_p_pu", "unit_smax_q_pu", "q_setpoint_mvar",
@@ -79,6 +79,8 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
             for k in [k for k in r if k and k.startswith(("tx_", "cab_"))]:
                 r[k] = _f(r.get(k))
             r["at_search_bound"] = str(r.get("at_search_bound")).lower() == "true"
+            if r.get("q_req_pu") is None:                    # runs of earlier versions
+                r["q_req_pu"] = r["q_target_pu"]
             r["converged"] = str(r.get("converged")).lower() == "true"
             r["p_reduced"] = str(r.get("p_reduced")).lower() == "true"
             r["footnote"] = r.get("footnote") or None
@@ -90,7 +92,8 @@ def load_run(folder: str) -> tuple[list[dict], dict]:
 def q_requirement(r: dict, pmax: float, rp: dict) -> tuple[str, float | None, float | None]:
     """(text, lower bound, upper bound) of Q at the CP [Mvar] for one case."""
     tol = float(rp.get("q_tol_mvar", 0.01))          # solver accuracy, one-sided
-    mode, qt = r["q_mode"], (r["q_target_pu"] or 0.0) * pmax
+    mode = r["q_mode"]
+    qt = (r.get("q_req_pu", r["q_target_pu"]) or 0.0) * pmax         # required (Points: profile at P)
     if mode == "max_lagging":
         return f">= {qt:.2f} Mvar ({qt / pmax:+.3f} Pmax)", qt - tol, None
     if mode == "max_leading":
@@ -277,7 +280,7 @@ def pmax_text(man: dict) -> str:
     p = float(man["plant"]["pmax_mw"])
     if pm.get("mode") == "determined":
         lim = pm.get("limiting_case")
-        tol, ff = pm.get("tol_mw"), pm.get("first_fail_mw")
+        tol, ff = pm.get("resolution_mw") or pm.get("tol_mw"), pm.get("first_fail_mw")
         txt = (f"Pmax {p:.3f} MW DETERMINED: the highest Pmax at which every case and point passes (discharging)"
                + (f" (search step {tol:.4g} MW)" if tol else "")
                + (f"; bracket: last pass {pm.get('last_pass_mw', p):.3f} MW, first fail {ff:.3f} MW"
@@ -428,7 +431,7 @@ def q_required_mvar(r: dict, pmax: float) -> float:
     for case 11, 0 for the cases at Q = 0 (and case 5, simulated at Q = 0)."""
     m = r.get("q_mode")
     if m in ("max_lagging", "max_leading"):
-        return (r.get("q_target_pu") or 0.0) * pmax
+        return (r.get("q_req_pu", r.get("q_target_pu")) or 0.0) * pmax
     if m == "min_0.2_lagging":
         return 0.2 * pmax
     return 0.0
@@ -444,7 +447,6 @@ def build_results(rows: list[dict], man: dict) -> dict:
     kv = ec.cp_kv(man)
     pm = man.get("pmax") or {}
     sens = man.get("pmax_no_reduction") or {}
-    load = man.get("loading") or {}
     mc = man.get("model_checks") or {}
     res = {"pmax": round(pmax, 1), "confirmed": True,
            "limiting_case": pm.get("limiting_case_id") or case_key(pm.get("limiting_case")),
@@ -452,11 +454,12 @@ def build_results(rows: list[dict], man: dict) -> dict:
            "limiting_case_no_reduction": case_key(sens.get("limiting_case")),
            "cp": {"dis": {}, "chg": {}}, "conv": {"dis": {}, "chg": {}},
            "tx": {"dis": {}, "chg": {}}, "cab": {"dis": {}, "chg": {}},
-           "model_checks": {"feeder_lengths_m": mc.get("feeder_lengths_m") or [],
-                            "aux_load_per_board": mc.get("aux_load_per_board"),
-                            "inter_mvps_cables_modelled": bool(mc.get("inter_mvps_cables_modelled"))},
+           "model_checks": {"n_converters": mc.get("n_converters"),
+                            "converter_ir_a": mc.get("converter_ir_a") or [],
+                            "installed_mva": mc.get("installed_mva")},
            "warnings": list(man.get("warnings") or [])}
-    inter_ok = bool(mc.get("inter_mvps_cables_modelled"))
+    tx_keys = sorted({k for r in rows for k in r if k and k.startswith("tx_") and k.endswith("_pct")})
+    cab_keys = sorted({k for r in rows for k in r if k and k.startswith("cab_") and k.endswith("_pct")})
     for r in [r for r in rows if r["group"] in ("rfg", "six")]:
         e = evaluate(r, man)
         k, md = case_key(r["id"]), ("chg" if r["mode"] == "charging" else "dis")
@@ -472,11 +475,8 @@ def build_results(rows: list[dict], man: dict) -> dict:
         res["conv"][md][k] = {"Vmax": _n(r.get("unit_u_max_pu"), 4), "Vmin": _n(r.get("unit_u_min_pu"), 4),
                               "I": _n(r.get("unit_imax_a"), 1), "P": _n(r.get("unit_imax_p_mw"), 4),
                               "Q": _n(r.get("unit_imax_q_mvar"), 4), "S": _n(r.get("unit_imax_s_mva"), 4)}
-        res["tx"][md][k] = {n: _n(r.get(f"tx_{n}_pct"), 1) for n in (load.get("transformers") or {})}
-        cab = {n: _n(r.get(f"cab_{n}_pct"), 1) for n in (load.get("cables") or {})}
-        if "inter_mvps" in cab and not inter_ok:
-            cab["inter_mvps"] = None
-        res["cab"][md][k] = cab
+        res["tx"][md][k] = {t[3:-4]: _n(r.get(t), 1) for t in tx_keys}
+        res["cab"][md][k] = {t[4:-4]: _n(r.get(t), 1) for t in cab_keys}
     if not any(res["cp"]["dis"].values()):
         res["confirmed"] = False
     return res
@@ -537,7 +537,7 @@ def summary_lines(res: dict) -> list[str]:
             v = res["cp"][md].get(k)
             cells.append("-" if v is None else
                          f"{(v['P_pct'] if v['P_pct'] is not None else float('nan')):7.1f} % "
-                         f"{'PASS' if v['pass'] else 'FAIL'}{' red.' if v['reduced'] else ''}")
+                         f"{'PASS' if v['pass'] else 'FAIL'}{' red.' if v['reduced'] else '     '}")
         out.append(f"  {k:5s} {cells[0]:>22s} {cells[1]:>22s}")
     out += ["", f"  Warnings ({len(res['warnings'])}):"]
     out += [f"   - {w}" for w in res["warnings"]] or ["   (none)"]
@@ -571,7 +571,7 @@ def run(folder: str, out: str | None = None) -> int:
 
 
 def default_folders(script_file: str | None = None) -> tuple[str, str]:
-    cfg = ec.load_yaml(ec.config_path(script_file or __file__))
+    cfg = ec.load_settings(script_file or __file__)
     raw = ec.results_dir(cfg, "raw", create=False)
     name = (cfg.get("paths") or {}).get("eon_run")
     data = os.path.join(raw, name) if name else ec.latest_run_dir(raw)

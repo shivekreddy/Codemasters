@@ -53,6 +53,13 @@ uq_profile:
     # lid 3: supplying between 0.90 and 0.95 pu, P may be reduced (current
     # limit) in the area between this line and the profile of lid 1
     supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]
+  # PPM type D >= 300 kV (NBNL PGMCVD 2.0 4.2.8, Netcode 3.30 lid 1-3; voltage
+  # band 0.90-1.05 pu): supply 0.33 at 0.90-1.00 pu, to 0 at 1.05 pu; absorb
+  # 0 at 0.90 pu, 0.33 at 0.95-1.05 pu; lid 3 as below 300 kV
+  ppm_ge_300kV:
+    supply:   [[0.90, 0.33], [1.00, 0.33], [1.05, 0.00]]
+    absorb:   [[0.90, 0.00], [0.95, 0.33], [1.05, 0.33]]
+    supply_reduced_p_line: [[0.90, 0.20], [0.95, 0.33]]
 
 # P-Q/Pmax profile below maximum capacity (Art. 3.17 lid 5, 6).
 # Piecewise linear, [P pu, |Q|/Pmax].

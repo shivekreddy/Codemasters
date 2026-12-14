@@ -1078,20 +1078,68 @@ def test_esm_check_figures_and_tables(tmp_path):
 # 0.1 MW grid with the no-reduction sensitivity, model checks, results.json
 # ==============================================================================
 
-def test_beluga_case_list_from_config():
+def test_generic_config_case_list():
+    """The shipped config: 4 short sections, rest from DEFAULTS; footnotes per the NBNL table."""
     c, req, table = ec.load_config(os.path.join(EON, "eon_config.yaml"))
     assert ec.cp_kv(c) == 220.0 and table == "ppm_lt_300kV" and ec.is_esm(c)
+    assert c["elements"]["cp_breaker"] == "POC Breaker"
     cases = ec.case_list(c, req, table)
     t = {x["id"]: x for x in cases}
     assert len(cases) == 2 * (14 + 4)
-    assert [k for k in ("C01", "C02", "C06", "C08", "C09", "C10") if t[k]["footnote"] == "1"] == \
-        ["C01", "C02", "C06", "C08", "C09", "C10"]
+    assert [k for k in ("C01", "C02", "C06", "C08") if t[k]["footnote"] == "1"] == ["C01", "C02", "C06", "C08"]
+    assert t["C09"]["footnote"] == t["C10"]["footnote"] == "2"
     assert t["C11"]["footnote"] == t["C12"]["footnote"] == "2" and t["C11"]["p_min"] is None
-    assert t["C13"]["footnote"] is None and not t["C13"]["p_reduction_allowed"]
+    assert t["C13"]["footnote"] is None and not t["C13"]["p_reduction_allowed"]     # fn3 < 110 kV only
     assert t["C13-CH"]["p"] == -1.0 and not t["C13-CH"]["p_reduction_allowed"]
     assert [round(t[k]["q_target"], 3) for k in ("P1", "P2", "P3", "P4")] == [-0.33, 0.33, -0.33, 0.33]
+    assert [round(t[k]["q_req"], 3) for k in ("P1", "P2", "P3", "P4")] == [-0.165, 0.165, -0.33, 0.33]
     assert [t[k]["p"] for k in ("P1", "P3")] == [0.10, 0.30] and "P5" not in t
     assert c["reactive_power"]["inverter_u_range_pu"] == [0.90, 1.10]
+    assert c["pmax_search"]["resolution_mw"] == 0.1
+
+
+def test_defaults_legacy_keys_and_checks():
+    old = {"plant": {"poc_voltage_kv": 66.0, "converter_imax_pu": 1.1},
+           "elements": {"base_case": "B", "poc_busbar": "CP", "poc_breaker": "BRK",
+                        "external_grid": "Grid", "station_ctrl": "SC", "pfc_ctrl": "PFC"},
+           "paths": {"root": "x"}}
+    c = ec.with_defaults(old)
+    assert ec.cp_kv(c) == 66.0 and c["elements"]["cp_source"] == "Grid"
+    assert c["reactive_power"]["inverter_imax_pu"] == 1.1 and c["reactive_power"]["six_point"]
+    ec.check_settings(c, "x")
+    del old["elements"]["pfc_ctrl"]
+    with pytest.raises(RuntimeError, match="pfc_ctrl"):
+        ec.check_settings(ec.with_defaults(old), "x")
+    assert ec.DEFAULTS["reactive_power"]["six_point_q"] == 0.33     # DEFAULTS untouched
+
+
+def test_find_cp_source_vac_or_xnet():
+    ns = load_eon1()
+
+    class App:
+        def __init__(self, objs):
+            self.objs = objs
+
+        def GetProjectFolder(self, k):
+            return None
+
+        def GetCalcRelevantObjects(self, pat):
+            return [o for cls, o in self.objs if pat == f"*.{cls}"]
+    vac = Obj("TenneT Network")
+    assert ns["find_cp_source"](App([("ElmVac", vac)]), "tennet network") is vac
+    with pytest.raises(RuntimeError, match="No AC voltage source"):
+        ns["find_cp_source"](App([]), "TenneT Network")
+    with pytest.raises(RuntimeError, match="Both"):
+        ns["find_cp_source"](App([("ElmVac", vac), ("ElmXnet", Obj("TenneT Network"))]), "TenneT Network")
+    vac.outserv = 1
+    with pytest.raises(RuntimeError, match="out of service"):
+        ns["find_cp_source"](App([("ElmVac", vac)]), "TenneT Network")
+
+
+def test_uq_profile_ge_300kv():
+    for u, sup, ab in ((0.90, 0.33, 0.0), (1.00, 0.33, 0.33), (1.025, 0.165, 0.33), (1.05, 0.0, 0.33)):
+        assert ec.q_required(REQ, "ppm_ge_300kV", "ppm", u, 1.0, "supply") == pytest.approx(sup, abs=1e-3)
+        assert ec.q_required(REQ, "ppm_ge_300kV", "ppm", u, 1.0, "absorb") == pytest.approx(ab, abs=1e-3)
 
 
 def test_case_11_highest_q_at_full_p(monkeypatch):
@@ -1163,15 +1211,13 @@ class Cub:
 
 def test_converter_ir_check_and_model_checks():
     ns, app = load_eon1(), FakePF()
-    app.inv.sgn, app.inv.ngnum, app.inv.bus1 = 4.6, 1, Cub(0.69)
+    app.inv.sgn, app.inv.ngnum, app.inv.bus1 = 4.6, 40, Cub(0.69)
     pl = plant(ns, app)
-    pl.cfg = dict(cfg(), model_checks={"feeder_sections": ["*S1"], "feeder_lengths_m": [140]})
     pl.rp = dict(pl.rp, inverter_ir_a=3849)
     lines = []
     out = pl.check_model(lines.append)
-    assert out["converter_ir_a"] == [3849.0] and out["inter_mvps_cables_modelled"] is False
-    assert any("feeder section 1" in w for w in pl.warnings)
-    assert any("between the MVPS" in w for w in pl.warnings)
+    assert out == {"n_converters": 40, "converter_ir_a": [3849.0], "installed_mva": 184.0}
+    assert "3849 A" in lines[0] and not pl.warnings
     app.inv.sgn = 4.5
     with pytest.raises(RuntimeError, match="not 3849 A"):
         pl.check_model(lambda t: None)
@@ -1179,32 +1225,29 @@ def test_converter_ir_check_and_model_checks():
 
 def test_branch_loading_per_type():
     ns, app = load_eon1(), FakePF()
-    tr = Obj("TR 220/33 kV 1", buslv=Cub(33.0))
-    tr.res["m:I:buslv"] = 0.5 * 143.0 / (math.sqrt(3) * 33.0)           # kA: 50 %
-    ln = Obj("33kV 630 F1", nlnum=2)
-    ln.res.update({"m:I:bus1": 1.0, "m:I:bus2": 0.99})                 # 500 A per circuit
+    t1 = Obj("TR1", typ_id=types.SimpleNamespace(loc_name="143 MVA 220/33"))
+    t2 = Obj("TR2", typ_id=t1.typ_id)
+    t1.res["c:loading"], t2.res["c:loading"] = 50.0, 61.5
+    ln = Obj("F1", typ_id=types.SimpleNamespace(loc_name="33kV 630"), bus1=Cub(33.0))
+    ln.res["c:loading"] = 68.0
+    lv = Obj("LV", typ_id=types.SimpleNamespace(loc_name="LV cable"), bus1=Cub(0.69))
+    lv.res["c:loading"] = 99.0
+    off = Obj("TR3", typ_id=t1.typ_id, outserv=1)
+    off.res["c:loading"] = 120.0
     base = app.GetCalcRelevantObjects
-    app.GetCalcRelevantObjects = lambda pat: ([tr] if pat == "*.ElmTr2" else [ln]
+    app.GetCalcRelevantObjects = lambda pat: ([t1, t2, off] if pat == "*.ElmTr2" else [ln, lv]
                                               if pat == "*.ElmLne" else base(pat))
-    pl = plant(ns, app)
-    pl.cfg = dict(cfg(), loading={
-        "transformers": {"main": {"pattern": ["*220/33*"], "s_mva": 143.0, "side": "lv"},
-                         "mvps": {"pattern": ["*MVPS*"], "s_mva": 4.6, "side": "lv"}},
-        "cables": {"c630": {"pattern": ["*630*"], "i_a": 735}, "inter_mvps": {"pattern": None}}})
-    out = pl.branch_loading()
-    assert out["tx_main_pct"] == pytest.approx(50.0) and out["tx_mvps_pct"] is None
-    assert out["cab_c630_pct"] == pytest.approx(500 / 735 * 100) and out["cab_inter_mvps_pct"] is None
+    out = plant(ns, app).branch_loading()
+    assert out == {"tx_143_MVA_220_33_pct": 61.5, "cab_33kV_630_pct": 68.0}
 
 
 def test_results_json_structure_and_summary(tmp_path):
     folder = esm_run(tmp_path)
     mp = os.path.join(folder, "eon_manifest.json")
     man = json.load(open(mp))
-    man.update(warnings=["feeder section 1: no cable matches"],
-               model_checks={"feeder_lengths_m": [140.0], "aux_load_per_board": "0.1 MW, 0 Mvar",
-                             "inter_mvps_cables_modelled": False},
-               pmax_no_reduction={"pmax_mw": 170.04, "limiting_case": "C13 (U 0.850 ...)"},
-               loading={"transformers": {"main": {}}, "cables": {"hv": {}, "inter_mvps": {}}})
+    man.update(warnings=["the converters have different rated currents"],
+               model_checks={"n_converters": 40, "converter_ir_a": [3849.0], "installed_mva": 184.0},
+               pmax_no_reduction={"pmax_mw": 170.04, "limiting_case": "C13 (U 0.850 ...)"})
     man["pmax"] = {"mode": "determined", "limiting_case": "C07 (U 1.100, P 100 %, zero): x",
                    "limiting_case_id": "07"}
     json.dump(man, open(mp, "w"))
@@ -1225,11 +1268,29 @@ def test_results_json_structure_and_summary(tmp_path):
     assert set(c1) == {"U", "P", "Q", "P_pct", "Qreq", "reduced", "pass"}
     assert isinstance(c1["U"], float) and c1["P"] < 0 and c1["Qreq"] == pytest.approx(-0.33 * PMAX, abs=1e-3)
     assert set(res["conv"]["dis"]["07"]) == {"Vmax", "Vmin", "I", "P", "Q", "S"}
-    assert res["cab"]["dis"]["07"] == {"hv": None, "inter_mvps": None}
-    assert res["model_checks"]["inter_mvps_cables_modelled"] is False
-    assert res["warnings"][0].startswith("feeder section 1")
+    assert res["model_checks"] == {"n_converters": 40, "converter_ir_a": [3849.0], "installed_mva": 184.0}
+    assert res["warnings"][0].startswith("the converters")
     import openpyxl
     names = openpyxl.load_workbook(os.path.join(folder, "results.xlsx")).sheetnames
     assert {"summary", "cp_dis", "cp_chg", "conv_dis", "model_checks", "warnings"} <= set(names)
     text = "\n".join(said)
     assert "Pmax                  = 189.6 MW   (limiting case: 07)" in text and "P1" in text
+
+
+def test_point_passes_against_profile_at_its_p(monkeypatch):
+    """Point 2 (P 10 %) is requested at Q 0.33 but must reach only the P-Q profile value
+    0.165 at P 0.10. Converter 0.25 Pmax: highest Q = sqrt(0.25^2 - 0.10^2) = 0.229 Pmax."""
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.25 * PMAX)
+    ns, app = load_eon1(), FakePF()
+    pl = plant(ns, app)
+    pl.orientation = -1                      # as found by check_controls (load oriented breaker)
+    c = cfg(six_point_p=[0.10, 0.30, None], six_point_q=0.33)
+    p2 = next(x for x in ec.case_list(c, REQ, "ppm_lt_300kV") if x["id"] == "P2")
+    assert p2["q_target"] == pytest.approx(0.33) and p2["q_req"] == pytest.approx(0.165)
+    r = pl.run_case(p2)
+    assert not r["p_reduced"] and r["p_final_pu"] == pytest.approx(0.10)
+    assert 0.165 * PMAX <= r["q_cp_mvar"] <= 0.23 * PMAX
+    assert pl.acceptable(p2, r)
+    monkeypatch.setattr(sys.modules[__name__], "SMAX", 0.15 * PMAX)    # Q max 0.112 < 0.165
+    r = pl.run_case(p2)
+    assert not pl.acceptable(p2, r)

@@ -106,7 +106,7 @@ def export(app, diagram, path):
 
 
 def run(app, want=None):
-    cfg = ec.load_yaml(ec.config_path(__file__))
+    cfg = ec.load_settings(__file__)
     rcfg = cfg.get("report") or {}
     fmt = str(rcfg.get("sld_format") or "png").lower().lstrip(".")
     tag, cases, scs = ec.eon_study_cases(app, cfg, want or (cfg.get("element_check") or {}).get("study_folder"))

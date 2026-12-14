@@ -134,7 +134,7 @@ def collect(app):
 
 
 def run(app):
-    cfg = ec.load_yaml(ec.config_path(__file__))
+    cfg = ec.load_settings(__file__)
     ecfg = cfg.get("element_check") or {}
 
     tag, cases, scs = ec.eon_study_cases(app, cfg, ecfg.get("study_folder"))

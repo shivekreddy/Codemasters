@@ -105,13 +105,15 @@ def _profiles(man):
 
 
 def _uq_area(ax, uq):
-    """Required U-Q/Pmax area (Art. 3.17 lid 1, 2), 0.90-1.10 pu."""
+    """Required U-Q/Pmax area (Art. 3.17 lid 1, 2): 0.90 pu up to the highest
+    voltage of the profile (1.10 pu; 1.05 pu at 300 kV and above)."""
     import numpy as np
-    uu = np.linspace(0.90, 1.10, 300)
+    top = max(float(u) for u, _ in uq["supply"] + uq["absorb"])
+    uu = np.linspace(0.90, top, 300)
     ax.fill_betweenx(uu, -_interp(uq["absorb"], uu), _interp(uq["supply"], uu), color=REQ_FILL, lw=0)
     ax.plot(_interp(uq["supply"], uu), uu, color=REQ_LINE, lw=1.2)
     ax.plot(-_interp(uq["absorb"], uu), uu, color=REQ_LINE, lw=1.2)
-    for u in (0.90, 1.10):                       # bottom and top of the voltage band
+    for u in (0.90, top):                        # bottom and top of the voltage band
         ax.plot([-_interp(uq["absorb"], u), _interp(uq["supply"], u)], [u, u],
                 color=REQ_LINE, lw=1.2)
 
@@ -201,7 +203,7 @@ def q_required_marker(r):
     """Required Q/Pmax of a case for the diamond, or None (range or no requirement)."""
     mode = r["q_mode"]
     if mode in ("max_lagging", "max_leading"):
-        return r["q_target_pu"]
+        return r.get("q_req_pu", r["q_target_pu"])
     if mode == "zero":
         return 0.0
     if mode == "min_0.2_lagging":
@@ -670,7 +672,7 @@ def figure_options(cfg: dict | None = None) -> dict:
     runs, so they can be switched without running eon_1 again)."""
     if cfg is None:
         try:
-            cfg = e2.ec.load_yaml(e2.ec.config_path(__file__))
+            cfg = e2.ec.load_settings(__file__)
         except Exception:
             cfg = {}
     f = (cfg or {}).get("figures") or {}

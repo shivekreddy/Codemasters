@@ -88,7 +88,7 @@ SETUP_ONLY = False
 # ==============================================================================
 
 FIELDS = ["id", "group", "mode", "case", "name", "u_target", "p_target", "q_mode",
-          "q_target_pu", "footnote", "p_min_allowed", "converged", "u_cp",
+          "q_target_pu", "q_req_pu", "footnote", "p_min_allowed", "converged", "u_cp",
           "p_cp_mw", "q_cp_mvar", "p_setpoint_mw", "q_setpoint_mvar",
           "xnet_usetp", "p_final_pu", "p_reduced", "p_search_steps",
           "unit_imax_pu", "unit_imax_name", "unit_imax_basis", "unit_imax_a", "unit_imax_p_mw",
@@ -208,62 +208,6 @@ def model_summary(app, patterns=None):
             "lines": {k: {"count": n, "length_km": L} for k, (n, L) in lines.items()}}
 
 
-def _pats(p):
-    """A name / pattern or a list of them -> list (empty for null)."""
-    if not p:
-        return []
-    return [p] if isinstance(p, str) else list(p)
-
-
-def _match(objs, pats):
-    return [o for o in objs if not getattr(o, "outserv", 0)
-            and any(fnmatch.fnmatchcase(o.loc_name.lower(), str(p).lower()) for p in pats)]
-
-
-def ensure_cp_source(app, cfg, say):
-    """
-    elements.cp_source_class "ElmVac": the CP is held by an AC voltage source.
-    If no ElmVac named elements.cp_source exists and elements.replace_xnet is
-    true, one is created at the terminal of the external grid (same grid,
-    new cubicle, Unom = terminal nominal voltage, usetp = the external grid
-    setpoint) and the external grid is put out of service. This changes the
-    network model (or the active variation): printed. Without replace_xnet
-    the run stops with what to do.
-    """
-    el = cfg["elements"]
-    if (el.get("cp_source_class") or "ElmXnet") != "ElmVac":
-        return None
-    name = el.get("cp_source") or "CP voltage source"
-    vac = ec.find_element(app, "ElmVac", name, required=False)
-    if vac is not None:
-        if getattr(vac, "outserv", 0):
-            raise RuntimeError(f"ElmVac '{name}' at the CP is out of service.")
-        xnet = ec.find_element(app, "ElmXnet", el.get("external_grid") or "", required=False)
-        if xnet is not None and not getattr(xnet, "outserv", 0):
-            raise RuntimeError(f"Both the ElmVac '{name}' and the external grid "
-                               f"'{xnet.loc_name}' are in service at the CP: put the ElmXnet "
-                               "out of service.")
-        return f"CP source: ElmVac '{name}'"
-    if not el.get("replace_xnet", False):
-        raise RuntimeError(f"ElmVac '{name}' not found. Replace the external grid at the CP by an "
-                           "AC voltage source (ElmVac) with this name, or set "
-                           "elements.replace_xnet: true to let eon_1 do it.")
-    xnet = ec.find_element(app, "ElmXnet", el["external_grid"])
-    term = xnet.bus1.cterm
-    grid = xnet.GetParent()
-    vac = grid.CreateObject("ElmVac", name)
-    cub = term.CreateObject("StaCubic", f"Cub {name}")
-    vac.bus1 = cub
-    vac.Unom = float(term.uknom)
-    vac.usetp = float(getattr(xnet, "usetp", 1.0) or 1.0)
-    xnet.outserv = 1
-    txt = (f"CP source: ElmVac '{name}' CREATED at '{term.loc_name}' ({float(term.uknom):g} kV) "
-           f"in '{grid.loc_name}'; external grid '{xnet.loc_name}' put OUT OF SERVICE "
-           "(model change)")
-    say("  " + txt)
-    return txt
-
-
 class Plant:
     """The PowerFactory objects and the load flow loop of one run."""
 
@@ -274,11 +218,9 @@ class Plant:
         self.pmax = float(pm) if pm not in (None, "", 0) else None   # None: searched
         self.cp_bb = ec.find_element(app, "ElmTerm", el["cp_busbar"])
         self.cp_brk = ec.find_element(app, "ElmCoup", el["cp_breaker"])
-        # the voltage source at the CP: ElmXnet (external grid) or ElmVac (AC
-        # voltage source); its voltage setpoint usetp sets U at the CP
-        self.src_class = el.get("cp_source_class") or "ElmXnet"
-        self.xnet = ec.find_element(app, self.src_class,
-                                    el.get("cp_source") or el["external_grid"])
+        # the voltage source at the CP whose setpoint usetp sets U at the CP:
+        # an AC voltage source (ElmVac) or an external grid (ElmXnet), by name
+        self.xnet = find_cp_source(app, el["cp_source"])
         self.sc = ec.find_element(app, "ElmStactrl", el["station_ctrl"])
         self.pfc = ec.find_element(app, "ElmSecctrl", el["pfc_ctrl"])
         self.patterns = el.get("inverters")
@@ -426,10 +368,11 @@ class Plant:
             return False                     # P must follow the setpoint (both ways)
         tol = float(self.rp.get("q_tol_mvar", 0.01))   # one-sided, solver accuracy
         q, mode = r["q_cp_mvar"], case["q_mode"]
+        q_req = case.get("q_req", case["q_target"])      # required (Points: the profile at P)
         if mode == "max_lagging":
-            q_ok = q >= case["q_target"] * self.pmax - tol
+            q_ok = q >= q_req * self.pmax - tol
         elif mode == "max_leading":
-            q_ok = q <= case["q_target"] * self.pmax + tol
+            q_ok = q <= q_req * self.pmax + tol
         elif mode == "min_0.2_lagging":
             q_ok = q >= 0.2 * self.pmax - tol
         elif mode in ("zero",):
@@ -564,6 +507,8 @@ class Plant:
         """
         if case["q_mode"] == "min_0.2_lagging" and self.rp.get("case_11_method", "max_q") == "max_q":
             return self.run_case_11(case)
+        if case["group"] == "six" and abs(case["q_target"]) > abs(case.get("q_req", case["q_target"])) + 1e-9:
+            return self.run_point_max_q(case)
         r = self.run_point(case, case["p"])
         flags, steps = [], 0
         if case["p_reduction_allowed"] and not self.acceptable(case, r):
@@ -612,6 +557,25 @@ class Plant:
         flags.append(f"P reduced to {best[0] * 100:.1f} % Pmax (footnote {case['footnote']})"
                      + (" at the search bound p_search_min" if r["at_search_bound"] else ""))
         return r, steps
+
+    def run_point_max_q(self, case):
+        """
+        Points 1-6: requested at the maximum leading / lagging Q/Pmax of the
+        NBNL table (q_target, 0.33). Where a converter limit stops the plant
+        before that, the highest Q with every limit held is taken (bisection);
+        the point passes when that Q meets the requirement of Art. 3.19 lid 5,
+        6 at its P (q_req). P is not reduced.
+        """
+        flags = []
+        r = self.run_point(case, case["p"])
+        if not self.acceptable(dict(case, q_req=case["q_target"]), r):
+            sign = 1 if case["q_target"] > 0 else -1
+            q, stop, best = self.capability(case, case["p"], sign, qmax=abs(case["q_target"]))
+            if best is not None:
+                r = self.run_point(dict(case, q_target=best["q_setpoint_mvar"] / self.pmax), case["p"])
+                flags.append(f"highest Q {q:.2f} Mvar ({q / self.pmax:+.3f} Pmax, limited by {stop}); "
+                             f"required {case['q_req']:+.3f} Pmax at this P")
+        return self._finish(case, r, flags, 0)
 
     def run_case_11(self, case):
         """
@@ -731,10 +695,12 @@ class Plant:
                     raise RuntimeError(
                         f"At a CP voltage of {u_cp:.2f} pu with almost no P and Q, {v}: "
                         "no Pmax can pass the cases at this voltage. The transformer taps put "
-                        "the inverter terminals outside their band (e.g. a 23/0.42 kV "
-                        "transformer at nominal tap with 0.4 kV inverters). Set the taps in "
-                        "the base case or in eon_config.yaml (elements.tap_positions), e.g. "
-                        "two positions above nominal as in the Ridderkerk memo.")
+                        "the converter terminals outside their band "
+                        "(plant.converter_u_range_pu). Set up the base case as the plant is "
+                        "operated: the OLTC in automatic voltage control and 'Automatic tap "
+                        "adjustment of transformers' ticked in the load flow command (ComLdf), "
+                        "and the fixed taps of the other transformers at their operating "
+                        "position.")
         finally:
             self.pmax = save
 
@@ -769,202 +735,75 @@ class Plant:
             say("    Taps set: " + ", ".join(done))
         return done
 
-    def _trafos(self, pats, key):
-        hits = _match([t for cls in ("ElmTr2", "ElmTr3")
-                       for t in self.app.GetCalcRelevantObjects(f"*.{cls}") or []], pats)
-        if pats and not hits:
-            raise RuntimeError(f"elements.{key}: no transformer matches {pats!r}.")
-        return hits
-
-    def apply_tap_control(self, say=None):
-        """
-        elements.oltc (main transformers): automatic tap changing (ntrcn = 1),
-        controlled node (t2ldc, 1 = LV side), control mode (imldc, 0 =
-        voltage) and setpoint usetp [pu]; the load flow gets automatic tap
-        adjustment (ComLdf.iopt_at = 1). elements.fixed_neutral (MVPS
-        transformers): automatic tap changing off and the tap at the neutral
-        position of the type. Written into the active case.
-        """
-        el, done = self.cfg["elements"], []
-        oltc = el.get("oltc") or {}
-        for t in self._trafos(_pats(oltc.get("pattern")), "oltc.pattern"):
-            t.ntrcn = 1
-            for a, k in (("t2ldc", "controlled_side"), ("imldc", "control_mode")):
-                if oltc.get(k) is not None:
-                    setattr(t, a, int(oltc[k]))
-            t.usetp = float(oltc.get("usetp_pu", 1.0))
-            done.append(f"{t.loc_name} OLTC on, U setpoint {float(oltc.get('usetp_pu', 1.0)):.2f} pu")
-        if done:
-            ldf = self.ldf()
-            try:
-                ldf.iopt_at = 1                       # automatic tap adjustment of transformers
-            except Exception:
-                pass
-        for t in self._trafos(_pats(el.get("fixed_neutral")), "fixed_neutral"):
-            try:
-                t.ntrcn = 0
-            except Exception:
-                pass
-            typ = getattr(t, "typ_id", None)
-            tr2 = t.GetClassName() == "ElmTr2"
-            neutral = getattr(typ, "nntap0" if tr2 else "n3tp0_h", None) if typ is not None else None
-            if neutral is None:
-                raise RuntimeError(f"elements.fixed_neutral: neutral tap of {t.loc_name} not found.")
-            if tr2:
-                t.nntap = int(neutral)
-            else:
-                t.n3tap_h = int(neutral)
-            done.append(f"{t.loc_name} fixed at neutral tap {int(neutral)}")
-        if done and say:
-            say("    Tap control: " + "; ".join(done[:4])
-                + (f" (+{len(done) - 4} more)" if len(done) > 4 else ""))
-        return done
-
     def check_model(self, say):
         """
-        Model checks before the cases (printed, in the manifest and results.json):
-          * converter rated current Ir = Sr / (sqrt(3) x Un) per converter (sgn,
-            terminal nominal voltage): stops if it differs from
-            reactive_power.inverter_ir_a by more than 1 A;
-          * feeder cable lengths of model_checks.feeder_sections against
-            feeder_lengths_m (and sections 5-8 not a copy of 1-4);
-          * auxiliary load P and Q at each board of model_checks.aux_board_kv;
-          * whether the 33 kV cables between the MVPS inside each battery
-            package (model_checks.inter_mvps_cables) are modelled.
-        Mismatches are warnings (nothing is changed in the model).
+        Before the cases (printed, in the manifest and results.json): the
+        converters found, their rated current Ir = Sr / (sqrt(3) x Un) per
+        converter (sgn, terminal nominal voltage) and the installed apparent
+        power. With plant.converter_ir_a set the run stops if a converter
+        differs from it by more than 1 A (wrong rating or voltage in the model).
+        Nothing in the model is changed.
         """
-        mc = self.cfg.get("model_checks") or {}
-        out = {}
-        ir_req = self.rp.get("inverter_ir_a")
-        irs = []
+        out = {"n_converters": 0, "converter_ir_a": [], "installed_mva": None}
+        irs, tot = [], 0.0
         for g in ec.generating_units(self.app, self.patterns):
             try:
                 sr = float(getattr(g, "sgn")) * to_mega(g, "sgn")
             except Exception:
                 continue
+            n = int(getattr(g, "ngnum", 1) or 1)
+            out["n_converters"] += n
+            tot += sr * n
             un = _terminal_kv(g)
             if un:
                 irs.append((sr / (math.sqrt(3) * un) * 1000.0, g.loc_name, sr, un))
+        out["installed_mva"] = round(tot, 3) if tot else None
         if irs:
-            vals = sorted({round(i, 1) for i, *_ in irs})
-            out["converter_ir_a"] = vals
-            say(f"    Check: converter rated current Ir = {', '.join(f'{v:g}' for v in vals)} A "
-                f"({len(irs)} unit object(s), e.g. {irs[0][2]:g} MVA at {irs[0][3] * 1000:g} V)")
+            out["converter_ir_a"] = sorted({round(i, 1) for i, *_ in irs})
+            say(f"    Check: {out['n_converters']} converter(s), {tot:.2f} MVA installed, rated "
+                f"current Ir = {', '.join(f'{v:g}' for v in out['converter_ir_a'])} A "
+                f"(e.g. {irs[0][2]:g} MVA at {irs[0][3] * 1000:g} V)")
+            ir_req = self.rp.get("inverter_ir_a")
             if ir_req:
                 bad = [(n, i) for i, n, *_ in irs if abs(i - float(ir_req)) > 1.0]
                 if bad:
                     raise RuntimeError(
-                        f"Converter rated current is not {float(ir_req):g} A: "
+                        f"Converter rated current is not {float(ir_req):g} A "
+                        "(plant.converter_ir_a): "
                         + ", ".join(f"{n} {i:.1f} A" for n, i in bad[:10])
                         + (f" (+{len(bad) - 10} more)" if len(bad) > 10 else "")
                         + ". Check the rating (sgn) and the terminal nominal voltage of the "
                           "converters in the model.")
-        lines = [l for l in self.app.GetCalcRelevantObjects("*.ElmLne") or []
-                 if not getattr(l, "outserv", 0)]
-        secs, want = _pats(mc.get("feeder_sections")), list(mc.get("feeder_lengths_m") or [])
-        lens = []
-        for k, pat in enumerate(secs):
-            hits = _match(lines, [pat])
-            if not hits:
-                self.warn(f"feeder section {k + 1}: no cable matches '{pat}'", say)
-                lens.append(None)
-                continue
-            try:
-                f = 1.0 if (hits[0].GetAttributeUnit("dline") or "").strip() == "m" else 1000.0
-            except Exception:
-                f = 1000.0                                  # dline in km
-            ls = [float(getattr(h, "dline", 0.0) or 0.0) * f for h in hits]
-            if max(ls) - min(ls) > 0.5:
-                self.warn(f"feeder section {k + 1} ('{pat}'): cable lengths differ "
-                          f"({min(ls):.0f}-{max(ls):.0f} m)", say)
-            lens.append(round(max(ls), 1))
-        if secs:
-            out["feeder_lengths_m"] = lens
-            say("    Check: feeder section lengths "
-                + ", ".join("-" if x is None else f"{x:g}" for x in lens) + " m"
-                + (f" (required {', '.join(f'{x:g}' for x in want)} m)" if want else ""))
-            bad = [k + 1 for k, (a, b) in enumerate(zip(lens, want))
-                   if a is None or abs(a - float(b)) > 0.5]
-            if want and bad:
-                self.warn("feeder section length(s) differ from the required values in section(s) "
-                          + ", ".join(map(str, bad)), say)
-            if len(lens) >= 8 and lens[4:8] == lens[0:4]:
-                self.warn("feeder sections 5-8 have the same lengths as sections 1-4 "
-                          "(still copies?)", say)
-        kv = float(mc.get("aux_board_kv", 33.0) or 33.0)
-        boards = {}
-        for ld in _match(self.app.GetCalcRelevantObjects("*.ElmLod") or [],
-                         _pats(mc.get("aux_loads")) or ["*"]):
-            u = _terminal_kv(ld)
-            if u is None or abs(u - kv) > 0.1 * kv:
-                continue
-            b = ld.bus1.cterm.loc_name
-            pq = boards.setdefault(b, [0.0, 0.0])
-            pq[0] += float(getattr(ld, "plini", 0.0) or 0.0) * to_mega(ld, "plini")
-            pq[1] += float(getattr(ld, "qlini", 0.0) or 0.0) * to_mega(ld, "qlini")
-        if boards:
-            txt = {f"{p:.3f} MW, {q:.3f} Mvar" for p, q in boards.values()}
-            out["aux_load_per_board"] = (txt.pop() if len(txt) == 1 else
-                                         "; ".join(f"{b}: {p:.3f} MW, {q:.3f} Mvar"
-                                                   for b, (p, q) in sorted(boards.items())))
-            say(f"    Check: auxiliary load at {len(boards)} board(s) of {kv:g} kV: "
-                f"{out['aux_load_per_board']}")
-        else:
-            out["aux_load_per_board"] = None
-            self.warn(f"no auxiliary load (ElmLod) found at the {kv:g} kV boards", say)
-        pat = _pats(mc.get("inter_mvps_cables"))
-        found = bool(_match(lines, pat)) if pat else False
-        out["inter_mvps_cables_modelled"] = found
-        say("    Check: 33 kV cables between the MVPS inside the battery packages "
-            + ("modelled" if found else "NOT found"))
-        if not found:
-            self.warn("the 33 kV cables between the MVPS inside each battery package are not "
-                      "modelled" + (f" (no cable matches {pat!r})" if pat else
-                                    " (model_checks.inter_mvps_cables not set)")
-                      + ": not added", say)
+            if len(out["converter_ir_a"]) > 1:
+                self.warn("the converters have different rated currents: "
+                          + ", ".join(f"{v:g} A" for v in out["converter_ir_a"]), say)
         self.model_checks = out
         return out
 
     def branch_loading(self):
         """
-        Highest loading per transformer and cable type in the active load flow
-        (loading: transformers / cables in eon_config.yaml), [%]:
-          transformer: current at the side given (lv / hv / mv) against the
-                       rated current of s_mva at the terminal nominal voltage
-          cable:       current per circuit (m:I / nlnum) against i_a [A]; with
-                       i_a null the PowerFactory loading c:loading
-        Fields tx_<name>_pct and cab_<name>_pct (None where nothing matches).
+        Highest loading [%] per transformer type and per line / cable type in the
+        active load flow, as PowerFactory computes it (c:loading: transformers
+        against their rating, lines and cables against the rated current of the
+        type x parallel circuits). Keys tx_<type>_pct and cab_<type>_pct; the
+        converters' own LV cables (below 1 kV) are left out.
         """
-        cfgl = self.cfg.get("loading") or {}
         out = {}
-        trafos = [t for cls in ("ElmTr2", "ElmTr3")
-                  for t in self.app.GetCalcRelevantObjects(f"*.{cls}") or []]
-        lines = self.app.GetCalcRelevantObjects("*.ElmLne") or []
-        for name, g in (cfgl.get("transformers") or {}).items():
-            vals = []
-            side = str(g.get("side", "lv")).lower()
-            for t in _match(trafos, _pats(g.get("pattern"))):
-                i = attr(t, f"m:I:bus{side}")
-                ukv = _terminal_kv(t, f"bus{side}")
-                if i is None or not ukv or not g.get("s_mva"):
+        for cls, kind in (("ElmTr2", "tx"), ("ElmTr3", "tx"), ("ElmLne", "cab")):
+            for o in self.app.GetCalcRelevantObjects(f"*.{cls}") or []:
+                if getattr(o, "outserv", 0):
                     continue
-                ir = float(g["s_mva"]) / (math.sqrt(3) * ukv)          # kA
-                vals.append(float(i) * to_kilo(t, f"m:I:bus{side}") / ir * 100.0)
-            out[f"tx_{name}_pct"] = max(vals) if vals else None
-        for name, g in (cfgl.get("cables") or {}).items():
-            vals = []
-            for ln in _match(lines, _pats(g.get("pattern"))):
-                if g.get("i_a"):
-                    ii = [attr(ln, f"m:I:bus{k}") for k in (1, 2)]
-                    ii = [float(x) * to_kilo(ln, "m:I:bus1") for x in ii if x is not None]
-                    if ii:
-                        n = float(getattr(ln, "nlnum", 1) or 1)
-                        vals.append(max(ii) * 1000.0 / n / float(g["i_a"]) * 100.0)
-                else:
-                    c = attr(ln, "c:loading")
-                    if c is not None:
-                        vals.append(float(c))
-            out[f"cab_{name}_pct"] = max(vals) if vals else None
+                if kind == "cab":
+                    u = _terminal_kv(o)
+                    if u is not None and u < 1.0:
+                        continue
+                c = attr(o, "c:loading")
+                if c is None:
+                    continue
+                typ = getattr(o, "typ_id", None)
+                name = (typ.loc_name if typ is not None else o.loc_name).strip()
+                key = f"{kind}_{safe_key(name)}_pct"
+                out[key] = max(out.get(key, float("-inf")), float(c))
         return out
 
     def unit_rating_mw(self):
@@ -1109,6 +948,25 @@ class Plant:
         return lo, limiting, log, None
 
 
+def find_cp_source(app, name):
+    """The voltage source at the CP by name: ElmVac (AC voltage source) or ElmXnet."""
+    hits = [o for cls in ("ElmVac", "ElmXnet")
+            for o in [ec.find_element(app, cls, name, required=False)] if o is not None]
+    if not hits:
+        raise RuntimeError(f"No AC voltage source (ElmVac) or external grid (ElmXnet) named "
+                           f"'{name}' in the network model (elements.cp_source).")
+    if len(hits) > 1:
+        raise RuntimeError(f"Both an ElmVac and an ElmXnet are named '{name}': rename one.")
+    if getattr(hits[0], "outserv", 0):
+        raise RuntimeError(f"{hits[0].GetClassName()} '{name}' (elements.cp_source) is out of service.")
+    return hits[0]
+
+
+def safe_key(name):
+    """A type name as a field / JSON key: letters, digits, '.', '-', '_'."""
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(name)).strip("_") or "x"
+
+
 def case_key(c_or_text):
     """Case key of results.json: 'C07' / 'C07-CH' / 'C07 (U 1.100 ...' -> '07', 'P1' -> 'P1'."""
     t = (c_or_text.get("id") if isinstance(c_or_text, dict) else str(c_or_text or "")).split()
@@ -1123,6 +981,7 @@ def row_for(case, r):
            "case": case.get("case"),
            "name": case["name"], "u_target": case["u"], "p_target": case["p"],
            "q_mode": case["q_mode"], "q_target_pu": case["q_target"],
+           "q_req_pu": case.get("q_req", case["q_target"]),
            "footnote": case["footnote"], "p_min_allowed": case["p_min"]}
     row.update({k: r.get(k) for k in FIELDS if k not in row})
     row.update({k: v for k, v in r.items() if k.startswith(("tx_", "cab_"))})
@@ -1163,13 +1022,9 @@ def _run(app):
     base = base[0]
     base.Activate()
     base_scen = app.GetActiveScenario()
-    try:
-        src_note = ensure_cp_source(app, cfg, app.PrintPlain)
-    finally:
-        base.Deactivate()
+    base.Deactivate()
     pl = Plant(app, cfg)
-    if src_note:
-        pl.notes.append(src_note)
+    app.PrintPlain(f"  CP source  : {pl.xnet.GetClassName()} '{pl.xnet.loc_name}'")
 
     tag = ec.make_run_tag()
     sc_folder = study.CreateObject("IntFolder", tag)
@@ -1190,7 +1045,6 @@ def _run(app):
             scen.Activate()
         say = app.PrintPlain if name.startswith("EON Pmax") or name == "EON checks" else None
         pl.apply_taps(say)
-        pl.apply_tap_control(say)
         return sc, scen
 
     def close_case(sc, scen):
@@ -1352,7 +1206,7 @@ def _run(app):
         "model": model, "charging": charging,
         "points_covered": ec.points_covered(cfg),
         "warnings": pl.warnings, "model_checks": getattr(pl, "model_checks", None),
-        "pmax_no_reduction": sens, "loading": cfg.get("loading"),
+        "pmax_no_reduction": sens,
         "cases": cases,
     }
     with open(os.path.join(out_dir, "eon_manifest.json"), "w", encoding="utf-8") as f:
