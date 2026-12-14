@@ -9,7 +9,7 @@ in the accepted Calypso ESM report, to paste into Word:
         table_1_cases.csv                    Cases 00-13 (page 82) and Points 1-6
                                              (page 72): U [pu (kV)], P [% (MW)],
                                              Q [% (Mvar)], remark
-        table_2_results_poc_<mode>.csv       target and simulated U [kV], P [MW],
+        table_2_results_cp_<mode>.csv       target and simulated U [kV], P [MW],
                                              Q [Mvar] at the CP; the target P is a
                                              range where a footnote allows a
                                              reduction (e.g. 380.4-409.0 ¹⁾)
@@ -161,8 +161,8 @@ def target_p(r, pmax, req):
     floor = r.get("p_min_allowed")
     if floor:
         return _range(floor * pmax, pt, sgn) + sup(fn)
-    if r.get("p_reduced") and r.get("p_poc_mw") is not None:
-        return _range(abs(r["p_poc_mw"]), pt, sgn) + sup(fn)
+    if r.get("p_reduced") and r.get("p_cp_mw") is not None:
+        return _range(abs(r["p_cp_mw"]), pt, sgn) + sup(fn)
     return f"{sgn * pt:.1f}" + sup(fn)
 
 
@@ -208,7 +208,7 @@ def table_cases(rows, man):
     in pu / % and in kV / MW / Mvar, one table (the discharging definitions;
     in charging P is negative)."""
     pmax = float(man["plant"]["pmax_mw"])
-    kv = float(man["plant"].get("poc_voltage_kv") or 0.0)
+    kv = float(man["plant"].get("cp_voltage_kv") or 0.0)
     req = man.get("requirements") or {}
     disc = [r for r in rows if ec.mode_of(r) == "discharging"]
     head = ["Case", "Voltage", "Active power", "Reactive power", "Remark"]
@@ -243,11 +243,11 @@ def table_cases(rows, man):
     return head, body
 
 
-def table_results_poc(rows, man, mode="discharging"):
+def table_results_cp(rows, man, mode="discharging"):
     """Table 4-2 / 4-3: target and simulated U [kV], P [MW], Q [Mvar] at the CP
     per mode; Points below the cases."""
     pmax = float(man["plant"]["pmax_mw"])
-    kv = float(man["plant"].get("poc_voltage_kv") or 0.0)
+    kv = float(man["plant"].get("cp_voltage_kv") or 0.0)
     req = man.get("requirements") or {}
     sel = [r for r in rows if ec.mode_of(r) == mode and r["group"] in ("rfg", "six")]
     head = ["Case", "Target voltage [kV]", "Target active power [MW]",
@@ -261,14 +261,14 @@ def table_results_poc(rows, man, mode="discharging"):
             body.append(["Points"] + [""] * 7)
             pts_started = True
         e = e2.evaluate(r, man)
-        conv = r["converged"] and r.get("p_poc_mw") is not None
-        p = (_n(r["p_poc_mw"], 1) + (sup(r["footnote"]) if r.get("p_reduced") else "")
+        conv = r["converged"] and r.get("p_cp_mw") is not None
+        p = (_n(r["p_cp_mw"], 1) + (sup(r["footnote"]) if r.get("p_reduced") else "")
              if conv else "not converged")
         tgt_p = point_range(r, req, pmax) if r["group"] == "six" else target_p(r, pmax, req)
         body.append([label(r["id"]), _n(r["u_target"] * kv, 1) if kv else _n(r["u_target"], 2),
                      tgt_p, q_text_mvar(r, pmax),
-                     (_n(r["u_poc"] * kv, 1) if kv else _n(r.get("u_poc"), 4)) if conv else "",
-                     p, _n(r.get("q_poc_mvar"), 1) if conv else "",
+                     (_n(r["u_cp"] * kv, 1) if kv else _n(r.get("u_cp"), 4)) if conv else "",
+                     p, _n(r.get("q_cp_mvar"), 1) if conv else "",
                      "Yes" if e["result"] == "PASS" else "No"])
     cov = man.get("points_covered") or {}
     if cov:
@@ -368,7 +368,7 @@ def table_plant(man):
     m = man.get("model") or {}
     pm = float(man["plant"]["pmax_mw"])
     rp = man.get("reactive_power", {})
-    rows = [["Connection point voltage", f"{man['plant'].get('poc_voltage_kv')} kV"],
+    rows = [["Connection point voltage", f"{man['plant'].get('cp_voltage_kv')} kV"],
             ["Module", f"Type {man['plant'].get('module_type', '-')} {module_words(man)[0]}"],
             ["Pmax at the connection point",
              f"{pm:.2f} MW ({'determined' if (man.get('pmax') or {}).get('mode') == 'determined' else 'given'})"]]
@@ -474,7 +474,7 @@ def _mode_summary(rows, man, mode):
     sel = [r for r in rows if r["group"] in ("rfg", "six") and not ec.is_reference(r)
            and ec.mode_of(r) == mode]
     fails = [r for r in sel if ev[r["id"]]["result"] != "PASS"]
-    red = [r for r in sel if r.get("p_reduced") and r.get("p_poc_mw") is not None]
+    red = [r for r in sel if r.get("p_reduced") and r.get("p_cp_mw") is not None]
     return sel, fails, red, ev
 
 
@@ -489,7 +489,7 @@ def draft_text(rows, man, loading=None):
     name = (man.get("project") or {}).get("name")
     plant = f"{name + ' ' if name else ''}{short}"
     modes = modes_of(rows)
-    kv = man["plant"].get("poc_voltage_kv")
+    kv = man["plant"].get("cp_voltage_kv")
     out = ["DRAFT TEXT generated from the simulation results: check and edit before use.", "",
            "EXECUTIVE SUMMARY", ""]
 
@@ -539,7 +539,7 @@ def draft_text(rows, man, loading=None):
         if red:
             fns = sorted({str(r["footnote"]) for r in red})
             s = (f"Active power had to be reduced where the footnotes allow it{tag}: "
-                 + ", ".join(f"case {case_no(r['id'])} to {abs(r['p_poc_mw']) / pmax * 100:.1f} % "
+                 + ", ".join(f"case {case_no(r['id'])} to {abs(r['p_cp_mw']) / pmax * 100:.1f} % "
                              "of Pmax" for r in red)
                  + " (" + "; ".join(f"footnote {k}: {basis.get(k, {}).get('basis', '')}" for k in fns)
                  + ").")
@@ -647,7 +647,7 @@ def run(folder: str, out_dir: str, loading_csv: str | None = None) -> int:
 
     put("table_1_cases.csv", *table_cases(rows, man))
     for mode in modes_of(rows):
-        put(f"table_2_results_poc_{mode}.csv", *table_results_poc(cases, man, mode))
+        put(f"table_2_results_cp_{mode}.csv", *table_results_cp(cases, man, mode))
         put(f"table_3_results_converters_{mode}.csv", *table_results_inverters(cases, man, mode))
         put(f"table_6_loading_transformers_{mode}.csv",
             *loading_by_type(loading_csv, "Transformers", mode))

@@ -61,12 +61,32 @@ def load_config(script_file: str) -> tuple[dict, dict, str]:
     return cfg, req, case_table_name(cfg, req)
 
 
+def cp_kv(cfg_or_man: dict) -> float:
+    """Nominal connection point voltage [kV]: plant.cp_voltage_kv (runs and
+    configs of earlier versions: plant.poc_voltage_kv)."""
+    pl = (cfg_or_man or {}).get("plant") or {}
+    v = pl.get("cp_voltage_kv", pl.get("poc_voltage_kv"))
+    if v in (None, ""):
+        raise RuntimeError("plant.cp_voltage_kv missing in eon_config.yaml.")
+    return float(v)
+
+
+def footnote_applies(req: dict, fn: str | None, kv: float) -> bool:
+    """A footnote of the case table applies at this connection point voltage:
+    p_reduction.<fn>.applies_below_kv (e.g. Art. 3.13 lid 9, below 110 kV only)."""
+    if not fn:
+        return False
+    red = (req.get("p_reduction") or {}).get(str(fn)) or {}
+    lim = red.get("applies_below_kv")
+    return lim is None or kv < float(lim) - 1e-9
+
+
 def case_table_name(cfg: dict, req: dict) -> str:
-    """requirements.table, else from the module kind and the POC voltage."""
+    """requirements.table, else from the module kind and the CP voltage."""
     name = cfg["requirements"].get("table")
     if not name:
         module = str(cfg["plant"].get("module", "ppm")).lower()
-        kv = float(cfg["plant"]["poc_voltage_kv"])
+        kv = cp_kv(cfg)
         name = "oppm" if module == "oppm" else ("ppm_ge_300kV" if kv >= 300 else "ppm_lt_300kV")
     if name not in req.get("case_tables", {}):
         raise RuntimeError(f"Case table '{name}' not in the requirements file "
@@ -101,9 +121,9 @@ def pq_key(cfg_module: str) -> str:
 def q_required(req: dict, table: str, module: str, u: float, p: float, direction: str) -> float:
     """
     Required |Q|/Pmax for maximum lagging ("supply") or leading ("absorb") at
-    POC voltage u [pu] and active power p [pu] (|p| for charging): the smaller
-    of the U-Q/Pmax profile (Art. 3.17 sub 1, 2; applies at maximum capacity)
-    and the P-Q/Pmax profile (sub 5, 6), capped at the module's maximum Q/Pmax.
+    CP voltage u [pu] and active power p [pu] (|p| for charging): the smaller
+    of the U-Q/Pmax profile (Art. 3.17 lid 1, 2; applies at maximum capacity)
+    and the P-Q/Pmax profile (lid 5, 6), capped at the module's maximum Q/Pmax.
     """
     p = abs(p)
     uq = req.get("uq_profile", {}).get(uq_key(table))
@@ -119,13 +139,13 @@ def q_required(req: dict, table: str, module: str, u: float, p: float, direction
 # Case ids, modes and article labels (also for runs made by older versions)
 # ------------------------------------------------------------------------------
 CHARGING_SUFFIX = "-CH"
-_ARTICLES = {"requirement": "Art. 3.17", "uq_profile": "Art. 3.17 sub 1, 2",
-             "pq_profile": "Art. 3.17 sub 5, 6", "reduced_p": "Art. 3.17 sub 7",
-             "low_voltage": "Art. 3.17 sub 3", "under_0_90": "Art. 3.13 sub 9a"}
+_ARTICLES = {"requirement": "Art. 3.17", "uq_profile": "Art. 3.17 lid 1, 2",
+             "pq_profile": "Art. 3.17 lid 5, 6", "reduced_p": "Art. 3.17 lid 7",
+             "low_voltage": "Art. 3.17 lid 3", "under_0_90": "Art. 3.13 lid 9"}
 
 
 def article(req: dict, key: str) -> str:
-    """Article label from the requirements file (articles:), e.g. 'Art. 3.17 sub 7'."""
+    """Article label from the requirements file (articles:), e.g. 'Art. 3.17 lid 7'."""
     return str(((req or {}).get("articles") or {}).get(key) or _ARTICLES[key])
 
 
@@ -187,6 +207,10 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
     None = no floor / no reduction allowed when no footnote).
     reactive_power.footnote_095 "1" puts footnote 1 (0.93 Pmax floor) on the
     cases at 0.95 pu instead of the table's footnote 2 (as the Calypso report).
+    A footnote with applies_below_kv is dropped at or above that CP voltage
+    (footnote 3: case 13 then keeps |P| = 1.00 Pmax). reactive_power.six_point_q
+    sets a fixed |Q|/Pmax for Points 1-6 (e.g. 0.33 as the NBNL test table)
+    instead of the P-Q profile at their P.
     """
     module = str(cfg["plant"].get("module", "ppm")).lower()
     rp = cfg["reactive_power"]
@@ -203,6 +227,8 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
         return 0.0                                   # zero, small, none
 
     fn095 = rp.get("footnote_095")
+    kv = cp_kv(cfg)
+    q6 = rp.get("six_point_q")               # fixed |Q|/Pmax of Points 1-6, null = profile
     rows = list(req["case_tables"][table])
     if rp.get("reference_case", True):
         rows = [{"case": 0, "u": 1.0, "p": 1.0, "q": "zero", "footnote": None}] + rows
@@ -211,6 +237,8 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
         fn = str(fn) if fn is not None else None
         if fn095 and fn and abs(u - 0.95) < 1e-9:
             fn = str(fn095)
+        if fn and not footnote_applies(req, fn, kv):
+            fn = None                                # e.g. footnote 3 at 110 kV and above
         red = req.get("p_reduction", {}).get(fn) if fn else None
         variants = [("", mode, q_target(mode, u, p))]
         if mode == "none" and rp.get("split_case_13", False):
@@ -238,7 +266,9 @@ def case_list(cfg: dict, req: dict, table: str) -> list[dict]:
             out.append({"id": f"P{n}", "group": "six", "mode": "discharging", "case": n,
                         "name": f"EON P{n} U{u6:.3f} P{float(p) * 100:.0f} {mode}",
                         "u": u6, "p": float(p), "q_mode": mode,
-                        "q_target": q_target(mode, u6, float(p)), "footnote": None,
+                        "q_target": (q_target(mode, u6, float(p)) if q6 is None else
+                                     (-1.0 if mode == "max_leading" else 1.0) * abs(float(q6))),
+                        "footnote": None,
                         "p_reduction_allowed": False, "p_min": None})
     if charging_on(cfg):
         out += [dict(c, id=c["id"] + CHARGING_SUFFIX, mode="charging", p=-c["p"] if c["p"] else 0.0,
