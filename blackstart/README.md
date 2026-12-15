@@ -65,7 +65,7 @@ Before the sweep:
 1. **Residual flux**: sets `iResFlux` = 1 and `PsiresA/PsiresB/cPsiresC` = +0.70/−0.35/−0.35
    on this transformer, switches `iResFlux` off on every other ElmTr2/ElmTr3, reads back.
 2. **Stray capacitance** (element, Load Flow > Advanced): prints `Cg_h … Cc0_lh` and the
-   "Consider Capacitances" state; warns if it is off or all values are zero.
+   "Consider Capacitances" state (`iopt_hf`); warns if it is off or all values are zero.
 3. **Tap**: reads the tap range from the type (whatever it is: 1–21, 1–18, …). For each
    tapped winding it closes the breaker briefly, runs a load flow at both ends of the range,
    reads the MV voltage, picks the end with the lowest MV voltage, reopens the breaker and

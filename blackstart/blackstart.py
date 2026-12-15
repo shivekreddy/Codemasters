@@ -99,7 +99,7 @@ def emt_settings() -> tuple:
 # Transformer data (element = ElmTr2/ElmTr3, type = TypTr2/TypTr3)
 TRF_SIDES = {"ElmTr3": {"HV": "bushv", "MV": "busmv", "LV": "buslv"},
              "ElmTr2": {"HV": "bushv", "MV": "buslv"}}
-TAPS = {   # winding -> (element tap position, type min, type max, type neutral, type % per step)
+TAPS = {   # (n3tap_h confirmed) winding -> (element tap position, type min, type max, type neutral, type % per step)
     "ElmTr3": {"HV": ("n3tap_h", "n3tmn_h", "n3tmx_h", "n3tp0_h", "du3tp_h"),
                "MV": ("n3tap_m", "n3tmn_m", "n3tmx_m", "n3tp0_m", "du3tp_m"),
                "LV": ("n3tap_l", "n3tmn_l", "n3tmx_l", "n3tp0_l", "du3tp_l")},
@@ -110,7 +110,7 @@ CAPACITANCE_ATTRS = {
     "ElmTr3": ("Cg_h", "Cg_m", "Cg_l", "Cc1_hm", "Cc1_ml", "Cc1_lh", "Cc0_hm", "Cc0_ml", "Cc0_lh"),
     "ElmTr2": ("Cg_h", "Cg_l", "Cc1", "Cc0"),
 }
-CAPACITANCE_SWITCH_CANDIDATES = ("i_cap", "iopt_cap", "i_capac", "iCap")   # "Consider Capacitances"
+CAPACITANCE_SWITCH = "iopt_hf"          # element Load Flow > Advanced: "Consider Capacitances" (confirmed)
 
 PHASES = ("A", "B", "C")
 V_QUANTITIES = (("Vpg", "pu"), ("Vll", "pu"), ("Vpg", "kV"), ("Vll", "kV"))
@@ -1241,10 +1241,13 @@ def set_residual_flux(app, trf, log: Log) -> dict:
 def report_capacitance(trf, log: Log) -> dict:
     cls = trf.GetClassName()
     values = {a: _get(trf, a) for a in CAPACITANCE_ATTRS.get(cls, ()) if _has(trf, a)}
-    switch_attr = next((a for a in CAPACITANCE_SWITCH_CANDIDATES if _has(trf, a)), None)
+    switch_attr = CAPACITANCE_SWITCH if _has(trf, CAPACITANCE_SWITCH) else None
     switch = int(_get(trf, switch_attr)) if switch_attr else None
+    if switch_attr is None:
+        log.warn(f"Transformer element has no '{CAPACITANCE_SWITCH}' attribute "
+                 f"('Consider Capacitances'); its state cannot be read.")
     shown = ", ".join(f"{k} {float(v):g}" for k, v in values.items()) or "no values found"
-    state = {None: "unknown (attribute name not confirmed)", 1: "ON", 0: "OFF"}[switch]
+    state = {None: "unknown (attribute not found)", 1: "ON", 0: "OFF"}[switch]
     log.info(f"Stray capacitance (element, Load Flow > Advanced): 'Consider Capacitances' {state}; "
              f"{shown} µF")
     if switch == 0:

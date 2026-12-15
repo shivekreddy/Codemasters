@@ -470,7 +470,7 @@ def test_trf_tap_attributes_unknown_stops(tmp_path):
 
 def test_trf_capacitance_off_warns(tmp_path):
     app = FakeApp("trf")
-    app.trf._attrs["i_cap"] = 0
+    app.trf._attrs["iopt_hf"] = 0
     lg = log()
     bs.check(app, cfg_for(tmp_path, "transformer"), lg)
     assert any("Consider Capacitances' is OFF" in l for l in lg.lines)
@@ -505,3 +505,11 @@ def test_main_reports_errors_without_traceback(tmp_path, monkeypatch):
 def test_transient_shape_sanity():
     assert transient_amp(10) == pytest.approx(0.7)
     assert math.isclose(bs.pu_peak_base_kv(380, "Vll"), 380 * math.sqrt(2))
+
+
+def test_trf_capacitance_switch_missing_warns(tmp_path):
+    app = FakeApp("trf")
+    del app.trf._attrs["iopt_hf"]
+    lg = log()
+    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    assert any("no 'iopt_hf' attribute" in l for l in lg.lines)

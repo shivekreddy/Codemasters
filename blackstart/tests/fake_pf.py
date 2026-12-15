@@ -261,7 +261,7 @@ class FakeApp:
             self.trf = FakeObj("LLS TR413", "ElmTr3", self.grid, typ_id=self.typ,
                                n3tap_h=11, n3tap_m=0, n3tap_l=0,
                                iResFlux=0, PsiresA=0.0, PsiresB=0.0, cPsiresC=0.0,
-                               i_cap=1, Cg_h=0.005, Cg_m=0.01, Cg_l=0.0, Cc1_hm=0.001,
+                               iopt_hf=1, Cg_h=0.005, Cg_m=0.01, Cg_l=0.0, Cc1_hm=0.001,
                                Cc1_ml=0.0, Cc1_lh=0.0, Cc0_hm=0.0, Cc0_ml=0.0, Cc0_lh=0.0)
             connect(self.trf, "bushv", hv)
             connect(self.trf, "busmv", self.mv)
