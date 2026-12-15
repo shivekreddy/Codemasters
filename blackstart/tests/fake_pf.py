@@ -40,9 +40,17 @@ class FakeObj:
             o = o._parent
         return "\\".join(reversed(parts))
 
-    def GetContents(self, pattern="*"):
-        return [c for c in self.children if fnmatch.fnmatchcase(f"{c.loc_name}.{c.cls}", pattern)
-                or (pattern == "*")]
+    def GetClassName(self):
+        return self.cls
+
+    def GetContents(self, pattern="*", recursive=0):
+        out = []
+        for c in self.children:
+            if fnmatch.fnmatchcase(f"{c.loc_name}.{c.cls}", pattern):
+                out.append(c)
+            if recursive:
+                out.extend(c.GetContents(pattern, 1))
+        return out
 
     def CreateObject(self, cls, name):
         defaults = {"EvtSwitch": dict(p_target=None, time=0.0, i_switch=0, i_allph=0)}
@@ -114,13 +122,13 @@ def waveform(var, role, t, t_close, closing_ms, unom):
     ll = base in ("m:ul", "m:Ul")
     if ll:
         shift += math.pi / 6
-    energised = role != "RBUS" or t >= t_close
+    energised = role == "BUS_A" or t >= t_close
     if not energised:
         pu = 0.0
     else:
         amp = 1.0
         if t >= t_close:
-            amp += transient_amp(closing_ms) * math.exp(-(t - t_close) / 0.02) * (1.2 if role == "RECV" else 1.0)
+            amp += transient_amp(closing_ms) * math.exp(-(t - t_close) / 0.02) * (1.2 if role in ("LINE_B", "BUS_B") else 1.0)
         pu = amp * math.sin(2 * math.pi * 50 * t + shift)
     if base == "m:U":
         return pu * unom * math.sqrt(2 / 3)
@@ -171,7 +179,7 @@ class FakeComSim(FakeObj):
 
 
 class FakeApp:
-    """Network: SEND_T --[line]-- RECV_T --[CB_R]-- RBUS_T ; SRC_T --[CB_S]-- SEND_T."""
+    """BUSA_T --[CB_A]-- LINEA_T ==[Line 1]== LINEB_T --[CB_B]-- BUSB_T (+ open CB_X, load out)."""
 
     def __init__(self, unom=380.0, extra_line=False):
         self.messages = []
@@ -190,22 +198,33 @@ class FakeApp:
         def term(name):
             return FakeObj(name, "ElmTerm", self.grid, uknom=unom)
 
-        def cub(name, t):
-            return FakeObj(name, "StaCubic", t, cterm=t)
+        n = iter(range(100))
 
-        src, send, recv, rbus = term("SRC_T"), term("SEND_T"), term("RECV_T"), term("RBUS_T")
-        self.role_of = {"SEND_T": "SEND", "RECV_T": "RECV", "RBUS_T": "RBUS", "SRC_T": "SRC"}
-        self.line = FakeObj("Line 1", "ElmLne", self.grid,
-                            bus1=cub("c1", send), bus2=cub("c2", recv))
-        self.cb_s = FakeObj("CB_S", "ElmCoup", self.grid, on_off=0,
-                            bus1=cub("c3", src), bus2=cub("c4", send))
-        self.cb_r = FakeObj("CB_R", "ElmCoup", self.grid, on_off=1,
-                            bus1=cub("c5", recv), bus2=cub("c6", rbus))
+        def connect(elm, attr, t):
+            cub = FakeObj(f"Cub_{next(n)}", "StaCubic", t, cterm=t, obj_id=elm)
+            elm.SetAttribute(attr, cub)
+
+        def branch(name, cls, t1, t2, **attrs):
+            elm = FakeObj(name, cls, self.grid, **attrs)
+            connect(elm, "bus1", t1)
+            connect(elm, "bus2", t2)
+            return elm
+
+        bus_a, line_a, line_b, bus_b, x = (term(n_) for n_ in
+                                           ("BUSA_T", "LINEA_T", "LINEB_T", "BUSB_T", "X_T"))
+        self.role_of = {"BUSA_T": "BUS_A", "LINEA_T": "LINE_A", "LINEB_T": "LINE_B",
+                        "BUSB_T": "BUS_B", "X_T": "X"}
+        self.cb_a = branch("CB_A", "ElmCoup", bus_a, line_a, on_off=1)
+        self.line = branch("Line 1", "ElmLne", line_a, line_b)
+        self.cb_b = branch("CB_B", "ElmCoup", line_b, bus_b, on_off=0)
+        self.cb_x = branch("CB_X", "ElmCoup", bus_b, x, on_off=0)      # open bay on busbar B
+        self.load = FakeObj("Load X", "ElmLod", self.grid, outserv=1)
+        connect(self.load, "bus1", bus_b)
         if extra_line:
             other = FakeObj("Other", "ElmNet", self.project)
             FakeObj("Line 1", "ElmLne", other, bus1=None, bus2=None)
         self.network = [o for o in self._walk(self.project)
-                        if o.cls in ("ElmLne", "ElmCoup", "ElmTerm")]
+                        if o.cls in ("ElmLne", "ElmCoup", "ElmTerm", "ElmLod")]
 
     def _walk(self, o):
         yield o

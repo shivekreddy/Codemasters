@@ -19,8 +19,8 @@ def raw_config(tmp_path, **over):
         "mode": "run",
         "study_code": "MAG",
         "line": {"code": "EEM-ZL1", "name": "Line 1"},
-        "sending_breaker": {"name": "CB_S"},
-        "receiving_breaker": {"name": "CB_R"},
+        "breaker_a": {"name": "CB_A"},
+        "breaker_b": {"name": "CB_B"},
         "output_root": str(tmp_path / "out"),
         # coarse step and short run keep the tests fast
         "simulation": {"t_start_s": -0.1, "t_stop_s": 0.3, "step_us": 200},
@@ -81,19 +81,19 @@ def test_peak_from_extremes():
 
 
 def test_summarise_verdict_and_kv_check(cfg):
-    chans = le.build_channels(cfg, ["SEND"])
+    chans = le.build_channels(cfg, ["LINE_A"])
     un = 380.0
     peaks = []
     for c in chans:
         pu = 1.7 if (c.quantity == "Vll" and c.phase == "B") else 1.2
         v = pu if c.unit == "pu" else pu * le.pu_peak_base_kv(un, c.quantity)
         peaks.append(le.Peak(c, v, v, 0.01))
-    s = le.summarise(peaks, 1.56, {"SEND": un})
-    assert s.max_vll_pu == pytest.approx(1.7) and s.max_vll_at == "SEND B"
+    s = le.summarise(peaks, 1.56, {"LINE_A": un})
+    assert s.max_vll_pu == pytest.approx(1.7) and s.max_vll_at == "LINE_A B"
     assert s.verdict == "FAIL" and s.kv_check == "OK"
     assert s.margin_pct == pytest.approx((1.56 - 1.7) / 1.56 * 100)
     peaks[-1].peak_abs *= 1.1          # break one kV channel
-    assert le.summarise(peaks, 1.56, {"SEND": un}).kv_check.startswith("MISMATCH")
+    assert le.summarise(peaks, 1.56, {"LINE_A": un}).kv_check.startswith("MISMATCH")
 
 
 def test_safe_csv_buffers_when_locked(tmp_path, monkeypatch):
@@ -152,14 +152,14 @@ def test_full_sweep(cfg):
     evts = app.events.GetContents("*.EvtSwitch")
     assert [e.loc_name for e in evts] == [cfg.event_name(ms) for ms in range(21)]
     for ms, e in zip(range(21), evts):
-        assert e.GetAttribute("p_target") is app.cb_r
+        assert e.GetAttribute("p_target") is app.cb_a
         assert e.GetAttribute("time") == pytest.approx(ms / 1000)
         assert e.GetAttribute("i_switch") == 1 and e.GetAttribute("i_allph") == 1
     assert [e.loc_name for e in evts if not e.GetAttribute("outserv")] == ["MAG_OHL_EEM-ZL1_T00"]
     res = app.case.GetContents("*.ElmRes")
     assert [r.loc_name for r in res] == [cfg.result_name(ms, 1) for ms in range(21)]
-    assert len(res[0].vars) == 3 * 4 * 3          # 3 locations x 4 quantities x 3 phases
-    assert app.cb_s.GetAttribute("on_off") == 1 and app.cb_r.GetAttribute("on_off") == 0
+    assert len(res[0].vars) == 4 * 4 * 3          # 4 locations x 4 quantities x 3 phases
+    assert app.cb_b.GetAttribute("on_off") == 1 and app.cb_a.GetAttribute("on_off") == 0
     assert app.calls == ["ComInc", "ComSim"] * 21
     assert app.inc.GetAttribute("dtemt") == pytest.approx(200e-6)
     assert app.sim.GetAttribute("tstop") == pytest.approx(0.3)
@@ -170,14 +170,16 @@ def test_full_sweep(cfg):
     assert [int(r["closing_ms"]) for r in rows] == list(range(21))
     assert all(r["kV_pu_check"] == "OK" for r in rows)
     long_rows = list(csv.DictReader(open(folder / "MAG_OHL_EEM-ZL1_r01_peaks-long.csv")))
-    assert len(long_rows) == 21 * 36
+    assert len(long_rows) == 21 * 48
     assert len(list((folder / "plots").glob("*.png"))) == 21
     assert len(list((folder / "waveforms").glob("*_window.csv"))) == 21
     assert (folder / "MAG_OHL_EEM-ZL1_r01_closing-sweep.png").stat().st_size > 10_000
     assert (folder / "MAG_OHL_EEM-ZL1_r01_closing-sweep-by-location.png").is_file()
     meta = json.loads((folder / "MAG_OHL_EEM-ZL1_r01_run.json").read_text())
     assert meta["status"] == "complete" and meta["completed_instants_ms"] == list(range(21))
-    assert meta["locations"]["RBUS"]["name"] == "RBUS_T"
+    assert meta["locations"]["BUS_B"]["name"] == "BUSB_T"
+    assert meta["locations"]["LINE_A"]["name"] == "LINEA_T"
+    assert all(c["ok"] for c in meta["network_state_checks"])
     assert "Done in" in (folder / "MAG_OHL_EEM-ZL1_r01_log.txt").read_text()
 
 
@@ -281,13 +283,80 @@ def test_duplicate_line_name_needs_parent(tmp_path):
 
 def test_terminal_override_when_breaker_not_on_line_terminal(tmp_path):
     app = FakeApp()
-    # move the sending breaker to a bay node so auto-detection cannot work
+    # put breaker A in a bay node so the line end cannot be found automatically
     bay = type(app.line)("BAY_T", "ElmTerm", app.grid, uknom=380.0)
     app.network.append(bay)
-    app.cb_s.SetAttribute("bus2", type(app.line)("c9", "StaCubic", bay, cterm=bay))
-    with pytest.raises(le.StudyError, match="terminals.SEND"):
+    app.role_of["BAY_T"] = "X"
+    app.cb_a.SetAttribute("bus2", type(app.line)("c9", "StaCubic", bay, cterm=bay, obj_id=app.cb_a))
+    with pytest.raises(le.StudyError, match="terminals.LINE_A"):
         run(app, le.parse_config(raw_config(tmp_path)))
-    run(app, le.parse_config(raw_config(tmp_path, terminals={"SEND": "SEND_T"})))
+    run(app, le.parse_config(raw_config(tmp_path, terminals={"LINE_A": "LINEA_T", "BUS_A": "BUSA_T"})))
+
+
+# ---------------------------------------------------------------- network state checks
+
+def test_initial_state_is_b_closed_a_open(cfg):
+    app = FakeApp()                                   # fake starts with A closed, B open
+    le.check(app, cfg, log())
+    assert app.cb_a.GetAttribute("on_off") == 0 and app.cb_b.GetAttribute("on_off") == 1
+
+
+def test_initial_state_not_changed_when_disabled(tmp_path):
+    app = FakeApp()
+    with pytest.raises(le.StudyError, match="set_initial_state"):
+        le.check(app, le.parse_config(raw_config(tmp_path, set_initial_state=False)), log())
+    assert app.cb_a.GetAttribute("on_off") == 1      # untouched
+
+
+def test_config_state_checks_pass(tmp_path):
+    app = FakeApp()
+    cfg = le.parse_config(raw_config(tmp_path, checks={
+        "open": ["CB_X.ElmCoup"], "out_of_service": ["Load X.ElmLod"],
+        "in_service": ["BUSB_T.ElmTerm"]}))
+    le.check(app, cfg, log())
+
+
+def test_config_state_check_failure_stops_before_simulation(tmp_path):
+    app = FakeApp()
+    cfg = le.parse_config(raw_config(tmp_path, checks={"closed": ["CB_X.ElmCoup"],
+                                                        "in_service": ["Load X.ElmLod"]}))
+    with pytest.raises(le.StudyError, match="2 network state check"):
+        run(app, cfg)
+    assert app.calls == [] and app.case.GetContents("*.ElmRes") == []
+    assert not cfg.line_folder.exists()
+
+
+def test_line_out_of_service_fails(cfg):
+    app = FakeApp()
+    app.line.SetAttribute("outserv", 1)
+    with pytest.raises(le.StudyError, match="Line 1 is out of service"):
+        le.check(app, cfg, log())
+
+
+def test_unknown_check_object(tmp_path):
+    app = FakeApp()
+    cfg = le.parse_config(raw_config(tmp_path, checks={"open": ["NOPE.ElmCoup"]}))
+    with pytest.raises(le.StudyError, match="not found"):
+        le.check(app, cfg, log())
+
+
+@pytest.mark.parametrize("checks, msg", [
+    ({"open": ["CB_X"]}, "Name.Class"),
+    ({"closed": ["Load X.ElmLod"]}, "must be an ElmCoup"),
+    ({"open": ["CB_X.ElmCoup"], "closed": ["CB_X.ElmCoup"]}, "both"),
+    ({"maybe": []}, "checks keys"),
+])
+def test_check_config_validation(tmp_path, checks, msg):
+    with pytest.raises(le.StudyError, match=msg):
+        le.parse_config(raw_config(tmp_path, checks=checks))
+
+
+def test_busbar_b_live_connection_warns(cfg):
+    app = FakeApp()
+    app.cb_x.SetAttribute("on_off", 1)
+    lg = log()
+    le.check(app, cfg, lg)
+    assert any("CB_X.ElmCoup" in line and "WARN" in line for line in lg.lines)
 
 
 def test_main_reports_errors_without_traceback(tmp_path, monkeypatch):

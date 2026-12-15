@@ -7,24 +7,39 @@ mode: check            # check -> run once objects and variables are confirmed
 study_code: MAG        # first field of every generated name (A-Z, 0-9, _ -)
 
 line:
-  code: EEM-ZL1        # short code used in event, result and file names
-  name: "PF line loc_name"          # ElmLne loc_name, exactly as in PowerFactory
+  code: DIM-LLS-W      # short code used in event, result and file names
+  name: "DIM-LLS380 W"              # ElmLne loc_name, exactly as in PowerFactory
   parent: ""                        # optional: parent folder/grid name if the name repeats
 
-sending_breaker:                    # ElmCoup, closed from the start
-  name: "PF sending breaker loc_name"
+# Network picture:
+#   source busbar (BUS_A) --[breaker A]-- line --[breaker B]-- busbar B (no load)
+# Breaker B is closed from the start; breaker A is closed by the 21 events.
+
+breaker_a:                          # ElmCoup on the source side, swept 0-20 ms
+  name: "LLSW_VS"
   parent: ""
 
-receiving_breaker:                  # ElmCoup, closed by the 21 events
-  name: "PF receiving breaker loc_name"
+breaker_b:                          # ElmCoup at the far end, closed from the start
+  name: "DIMW_VS"
   parent: ""
 
 # Recording locations are found automatically from the breaker connections.
 # Only fill these in if the check says it cannot work them out (ElmTerm loc_name).
 terminals:
-  SEND: ""             # line terminal at the sending end
-  RECV: ""             # line terminal at the receiving end
-  RBUS: ""             # busbar behind the receiving-end breaker
+  LINE_A: ""           # line terminal at breaker A
+  LINE_B: ""           # line terminal at breaker B
+  BUS_A: ""            # source busbar behind breaker A
+  BUS_B: ""            # far-end busbar behind breaker B
+
+# Network state the study case must have before anything is simulated.
+# Entries are "Name.Class". The script always checks that the line, both breakers and
+# the four recording terminals are in service, A is open and B is closed; it only
+# changes breakers A and B. Any other mismatch stops the script.
+checks:
+  in_service: []       # e.g. "FL4 - ENGIE.ElmSym"
+  out_of_service: []   # e.g. "DIM-LLS380 Z.ElmLne"
+  closed: []           # e.g. "LLS380-FL4.ElmCoup"
+  open: []             # e.g. "DIM TR405_HV.ElmCoup"
 
 output_root: 'C:\Projects\Magnum Blackstart\Simulation Results'
 
