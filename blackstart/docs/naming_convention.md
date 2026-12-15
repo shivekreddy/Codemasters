@@ -26,7 +26,7 @@ each one gets in the study.
 | Source | 2–4 chars, from config | `G1` | Black-start source unit |
 | Sequence | `A`, `B`, `C` ... | `A` | Energisation order. A different order gets a new letter |
 | Step | `S01`..`S99` | `S03` | Position in the sequence. One step = one switching operation |
-| Kind | `TRF`, `OHL-S`, `OHL-R` | `TRF` | Transformer HV close; line sending-end close; line receiving-end close |
+| Kind | `TRF`, `OHL` | `OHL` | Transformer HV breaker close; line energisation by breaker A |
 | Target | short code from config, ≤ 10 chars | `EEM-TR401` | Energised element |
 | Closing instant | `T00`..`T20` (ms) | `T07` | Breaker closing instant in the sweep |
 | Revision | `r01`..`r99` | `r02` | Run batch number for this step (section 4) |
@@ -38,7 +38,7 @@ Composite tags:
 - `EVT` = `<CASE>_T<tt>`, e.g. `MAG_G1_A_S03_TRF_EEM-TR401_T07`
 - `RES` = `<EVT>_r<nn>`, e.g. `MAG_G1_A_S03_TRF_EEM-TR401_T07_r02`
 
-Worst-case length: 4-character source, `OHL-S`, 10-character target, `T` and `r` tags
+Worst-case length: 4-character source, `OHL`, 10-character target, `T` and `r` tags
 give 39 characters, inside the 40-character limit.
 
 ## 3. PowerFactory objects (created by the engine)
@@ -90,7 +90,7 @@ Each new batch of runs creates **new** ElmRes objects with the next revision.
 
 - `closing_ms`, `time_of_peak_s`, `pu_base_kV`, `limit_pu`, `margin_pct`
 - Peak columns: `<side>_<quantity>_<phase>_pk`
-  - side: `HV`, `MV` (transformers); `SEND`, `RECV` (line busbars)
+  - side: `HV`, `MV` (transformers); `LINE_A`, `LINE_B`, `BUS_A`, `BUS_B` (lines)
   - quantity: `Vpg` (phase-to-ground), `Vll` (line-to-line), `I` (current)
   - phase: `A`, `B`, `C`, `max`
   - e.g. `HV_Vpg_A_pk`, `MV_Vll_max_pk`, `HV_I_C_pk`

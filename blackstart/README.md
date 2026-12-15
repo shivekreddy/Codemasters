@@ -28,7 +28,7 @@ Naming of every generated object and file: [`docs/naming_convention.md`](docs/na
 | Transformer step | Close the HV breaker only; MV and LV breakers open |
 | Line energisation | Breaker B (far end, busbar with nothing connected) closed from the start; breaker A (source side) is swept and energises the line and busbar B together |
 | Sweep | 21 closing instants, 0–20 ms in 1 ms steps, all three poles together, no options |
-| Recording | Phase voltages (phase-to-ground and line-to-line) and phase currents at the HV and MV busbars for transformer steps, and at the sending- and receiving-end busbars for line steps |
+| Recording | Phase voltages (phase-to-ground and line-to-line) and phase currents at the HV and MV busbars for transformer steps, and at both line ends and both busbars (LINE_A, LINE_B, BUS_A, BUS_B) for lines; lines record voltages only |
 | Limit | 1.56 p.u. on every voltage channel (HV and MV, phase-to-ground and line-to-line) |
 | Simulation | 50 µs, −0.1 s to 5 s by default; per-step override in config |
 | Residual flux | +0.70 / −0.35 / −0.35 p.u. (A/B/C) on the target transformer only; all others off |
