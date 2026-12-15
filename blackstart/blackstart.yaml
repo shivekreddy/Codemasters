@@ -12,28 +12,30 @@ run: line                 # <-- EDIT  which study to run: line | transformer
                           #           (a ComPython input parameter "study" overrides this)
 
 study_code: MAG           # <-- EDIT  first field of every generated name (A-Z, 0-9, _ -)
-output_root: 'C:\Projects\Magnum Blackstart\Simulation Results'   # <-- EDIT
+output_root: 'C:\Users\SHIRED\OneDrive - DNV\Projects\TenneT Blackstart Northern Netherlands\Automation\Results'   # <-- EDIT
 
 
 # -----------------------------------------------------------------------------
 #  Line energisation
-#    source busbar --[breaker A]-- line --[breaker B]-- busbar B (nothing connected)
-#    Breaker B is closed from the start; breaker A is closed by the 21 events.
+#    busbar A (source) --[breaker A]-- line ==== receiving-end node --[breaker B]-- busbar B
+#    Breaker A is closed by the 21 events and energises the line; breaker B stays
+#    OPEN (it closes in a later step). Recorded: busbar A and the receiving-end
+#    junction node of the line. Both are found automatically through the switches.
 # -----------------------------------------------------------------------------
 line_energisation:
   mode: check                       # <-- EDIT  check first, then run   (check | run | extract | plots)
-  study_case: "Line energisation case"   # <-- EDIT  must be the ACTIVE study case
+  study_case: "Base Case"           # <-- EDIT  must be the ACTIVE study case
 
   line:
-    code: DIM-LLS-W                 # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
-    name: "DIM-LLS380 W"            # <-- EDIT  ElmLne name exactly as in PowerFactory
+    code: VVL-EOS380P               # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
+    name: "VVL-EOS380 P"            # <-- EDIT  ElmLne name exactly as in PowerFactory
     parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
-  breaker_a:                        # source side, swept 0-20 ms (ElmCoup)
-    name: "LLSW_VS"                 # <-- EDIT
-    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
-  breaker_b:                        # far end, closed from the start (ElmCoup)
-    name: "DIMW_VS"                 # <-- EDIT
+  breaker_a:                        # sending end, source side, swept 0-20 ms (ElmCoup)
+    name: "RA6_VSA"                 # <-- EDIT
+    parent: "Eemshaven Oudeschip 380"   # <-- EDIT  only if the name exists twice: the folder/substation it sits in
+  breaker_b:                        # receiving end, stays open (ElmCoup)
+    name: "EOSP_VS"                 # <-- EDIT
     parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
@@ -54,15 +56,15 @@ line_energisation:
 # -----------------------------------------------------------------------------
 trf_energisation:
   mode: check                       # <-- EDIT  check first, then run   (check | run | extract | plots)
-  study_case: "Transformer energisation case"   # <-- EDIT  must be the ACTIVE study case
+  study_case: "Base Case"           # <-- EDIT  must be the ACTIVE study case
 
   transformer:
-    code: LLS-TR413                 # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
-    name: "LLS TR413"               # <-- EDIT  ElmTr3 / ElmTr2 name exactly as in PowerFactory
+    code: VVL-TR421                 # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
+    name: "VVL TR421"               # <-- EDIT  ElmTr3 / ElmTr2 name exactly as in PowerFactory
     parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   breaker:                          # closes to energise the transformer (ElmCoup)
-    name: "TR413_VS380"             # <-- EDIT
+    name: "TR421_VS380"             # <-- EDIT
     parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
@@ -88,5 +90,8 @@ advanced:
     I_kA: "m:i"          # transformer winding current, used as m:i:bushv:A etc.
 
   # Recording terminals are found automatically. Only if the check cannot find
-  # them: line -> LINE_A, LINE_B, BUS_A, BUS_B; transformer -> HV, MV (ElmTerm names).
-  terminals: {}
+  # them: line -> BUS_A, LINE_B; transformer -> HV, MV (ElmTerm names).
+  terminals:
+    LINE_B:                        # receiving end of VVL-EOS380 P at VVL380 (next to EOSP_SL).
+      name: "Terminal(27)"         # Also found automatically; the log says whether both agree.
+      parent: "VVL380"

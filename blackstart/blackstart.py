@@ -12,9 +12,12 @@ ComPython string input parameter ``study`` with the same values, which wins.
 
 Line energisation (run: line)
 -----------------------------
-    source busbar (BUS_A) --[breaker A]-- LINE_A ==== line ==== LINE_B --[breaker B]-- BUS_B
-                              swept 0-20 ms                               closed first   no load
-Records phase-to-ground and line-to-line voltages at both line ends and both busbars.
+    busbar A (BUS_A) -[disc.]-[breaker A]-[disc.]- line end A ==== line ==== LINE_B -[breaker B]- busbar B
+                              swept 0-20 ms                                (junction)  stays OPEN
+Breaker A energises the line; breaker B stays open for the whole run (it closes
+in a later step). Records phase-to-ground and line-to-line voltages at busbar A
+and at the receiving-end junction node of the line (LINE_B). Both terminals are
+found by walking the substation's switches (ElmCoup) from the breakers.
 
 Transformer energisation (run: transformer)
 -------------------------------------------
@@ -125,16 +128,14 @@ STATE_KEYS = ("in_service", "out_of_service", "closed", "open")
 
 STUDIES = {
     "line": {"section": "line_energisation", "kind": "OHL", "element_key": "line",
-             "roles": ("LINE_A", "LINE_B", "BUS_A", "BUS_B"),
+             "roles": ("BUS_A", "LINE_B"),
              "breakers": ("breaker_a", "breaker_b")},
     "transformer": {"section": "trf_energisation", "kind": "TRF", "element_key": "transformer",
                     "roles": ("HV", "MV"), "breakers": ("breaker",)},
 }
 ROLE_LABELS = {
-    "LINE_A": "Line end A (switched breaker side)",
-    "LINE_B": "Line end B (far end)",
     "BUS_A": "Busbar A (source side)",
-    "BUS_B": "Busbar B (far end, no load)",
+    "LINE_B": "Line end B (receiving end, open)",
     "HV": "Transformer HV terminal",
     "MV": "Transformer MV terminal",
 }
@@ -244,7 +245,13 @@ def parse_config(raw: dict, study_override: str = "") -> Config:
     unknown = set(variables) - set(DEFAULT_VARIABLES)
     if unknown:
         raise StudyError(f"Config: unknown advanced.variables keys {sorted(unknown)}.")
-    terms = {k.upper(): str(v).strip() for k, v in (adv.get("terminals") or {}).items() if v}
+    terms = {}
+    for k, v in (adv.get("terminals") or {}).items():
+        if isinstance(v, dict):
+            if str(v.get("name") or "").strip():
+                terms[k.upper()] = _ref(v, f"advanced.terminals.{k}")
+        elif v:
+            terms[k.upper()] = ObjRef(str(v).strip())
     cfg = Config(
         study=study,
         study_code=str(raw["study_code"]).strip(),
@@ -836,8 +843,81 @@ def terminals_of(branch) -> list:
     return [terminal_at(branch, a) for a in ("bus1", "bus2")]
 
 
-def find_terminal_by_name(app, name: str, label: str):
-    return find_unique(app, ObjRef(name), "ElmTerm", label)
+def find_terminal_by_name(app, ref, label: str):
+    return find_unique(app, ref if isinstance(ref, ObjRef) else ObjRef(str(ref)), "ElmTerm", label)
+
+
+BUSBAR_USAGE = 0                         # ElmTerm.iUsage: 0 busbar, 1 junction node, 2 internal node
+MAX_SWITCH_HOPS = 8                      # how far to walk through a substation's switches
+
+
+def is_closed(cb) -> bool:
+    return bool(int(_get(cb, "on_off"))) and not int(_get(cb, "outserv"))
+
+
+def couplers_at(term) -> list:
+    out = []
+    try:
+        cubicles = term.GetContents("*.StaCubic")
+    except Exception:
+        return out
+    for cub in cubicles:
+        try:
+            elm = _get(cub, "obj_id")
+        except Exception:
+            continue
+        if elm is not None and elm.GetClassName() == "ElmCoup":
+            out.append(elm)
+    return out
+
+
+def switch_distances(start, exclude, closed_only: bool) -> dict:
+    """Breadth-first walk from a terminal through ElmCoup only. Returns {terminal id: (terminal, hops)}."""
+    seen = {id(start): (start, 0)}
+    frontier = [start]
+    for hop in range(1, MAX_SWITCH_HOPS + 1):
+        nxt = []
+        for t in frontier:
+            for cb in couplers_at(t):
+                if any(cb is x for x in exclude) or (closed_only and not is_closed(cb)):
+                    continue
+                for other in terminals_of(cb):
+                    if other is not None and id(other) not in seen:
+                        seen[id(other)] = (other, hop)
+                        nxt.append(other)
+        frontier = nxt
+    return seen
+
+
+def switch_path(start, goal, exclude, closed_only: bool):
+    """Couplers on the shortest switch path start -> goal (ElmCoup only), or None if not reachable."""
+    if start is goal:
+        return []
+    prev = {id(start): None}
+    frontier = [start]
+    for _ in range(MAX_SWITCH_HOPS):
+        nxt = []
+        for t in frontier:
+            for cb in couplers_at(t):
+                if any(cb is x for x in exclude) or (closed_only and not is_closed(cb)):
+                    continue
+                for other in terminals_of(cb):
+                    if other is None or id(other) in prev:
+                        continue
+                    prev[id(other)] = (t, cb)
+                    if other is goal:
+                        path, node = [], other
+                        while prev[id(node)] is not None:
+                            node, c = prev[id(node)]
+                            path.append(c)
+                        return list(reversed(path))
+                    nxt.append(other)
+        frontier = nxt
+    return None
+
+
+def is_busbar(term) -> bool:
+    return _has(term, "iUsage") and int(_get(term, "iUsage")) == BUSBAR_USAGE
 
 
 def _terminal_help(role, elm, cb, elm_terms, cb_terms) -> StudyError:
@@ -1157,41 +1237,90 @@ def check_study_case(app, cfg: Config, log: Log):
     return case
 
 
+def locate_line_terminals(line, cb_a, cb_b, log: Log, find_bus: bool = True) -> dict:
+    """Line end A/B and busbar A, found by walking the switches (ElmCoup) from each breaker."""
+    line_terms = [t for t in terminals_of(line) if t is not None]
+    if len(line_terms) != 2:
+        raise StudyError(f"Line '{line.loc_name}' is not connected at both ends; set advanced.terminals.")
+    ids = {id(t): t for t in line_terms}
+
+    def reach(cb):   # for each side of the breaker: hops to each line terminal (walk not through cb_a/cb_b)
+        out = []
+        for side in [t for t in terminals_of(cb) if t is not None]:
+            d = switch_distances(side, [cb_a, cb_b], closed_only=False)
+            out.append((side, {i: d[i][1] for i in ids if i in d}))
+        return out
+
+    hits = []
+    for side, d in reach(cb_a):
+        for i, hops in d.items():
+            hits.append((hops, side, ids[i]))
+    hits.sort(key=lambda h: h[0])
+    if not hits or (len(hits) > 1 and hits[0][0] == hits[1][0] and hits[0][2] is not hits[1][2]):
+        raise _terminal_help("LINE_B", line, cb_a, line_terms, terminals_of(cb_a))
+    _, a_line_side, line_a = hits[0]
+    line_b = next(t for t in line_terms if t is not line_a)
+    if not any(id(line_b) in d for _, d in reach(cb_b)):
+        raise StudyError(f"Breaker B '{cb_b.loc_name}' is not next to the receiving end of the line "
+                         f"('{line_b.loc_name}'). Check breaker_a / breaker_b, or set advanced.terminals.")
+    a_bus_side = [t for t in terminals_of(cb_a) if t is not None and t is not a_line_side]
+    if len(a_bus_side) != 1:
+        raise _terminal_help("BUS_A", line, cb_a, line_terms, terminals_of(cb_a))
+
+    # the line side of breaker A must reach the line through CLOSED switches, or closing A energises nothing
+    closed = switch_distances(a_line_side, [cb_a, cb_b], closed_only=True)
+    path_closed = id(line_a) in closed
+
+    if not find_bus:
+        return {"LINE_A": line_a, "LINE_B": line_b, "path_closed": path_closed}
+    found = switch_distances(a_bus_side[0], [cb_a, cb_b], closed_only=True)
+    bars = sorted((h, t.loc_name, t) for t, h in found.values() if is_busbar(t))
+    if not bars:
+        walked = ", ".join(t.loc_name for t, _ in found.values())
+        raise StudyError(f"No busbar (ElmTerm usage 'Busbar') found behind breaker A through closed "
+                         f"switches (walked: {walked}). Set advanced.terminals.BUS_A.")
+    nearest = [b for b in bars if b[0] == bars[0][0]]
+    if len(nearest) > 1:
+        log.warn("Breaker A reaches several busbars through closed switches (coupled): "
+                 + ", ".join(b[1] for b in nearest) + f". Recording at '{nearest[0][1]}'.")
+    return {"LINE_A": line_a, "LINE_B": line_b, "BUS_A": nearest[0][2], "path_closed": path_closed}
+
+
 def setup_line(app, cfg: Config, log: Log) -> Setup:
     line = find_unique(app, cfg.element, "ElmLne", "line")
     cb_a = find_unique(app, cfg.breakers["breaker_a"], "ElmCoup", "breaker_a")
     cb_b = find_unique(app, cfg.breakers["breaker_b"], "ElmCoup", "breaker_b")
     if cb_a is cb_b:
         raise StudyError("breaker_a and breaker_b are the same object.")
-    log.info(f"Line:                 {line.GetFullName()}")
-    log.info(f"Breaker A (switched): {cb_a.GetFullName()}")
-    log.info(f"Breaker B (closed):   {cb_b.GetFullName()}")
+    log.info(f"Line:                    {line.GetFullName()}")
+    log.info(f"Breaker A (swept):       {cb_a.GetFullName()}")
+    log.info(f"Breaker B (stays open):  {cb_b.GetFullName()}")
 
-    line_terms = [t for t in terminals_of(line) if t is not None]
-    terms = {r: find_terminal_by_name(app, n, f"advanced.terminals.{r}") for r, n in cfg.terminals.items()}
-    for end, bus, cb in (("LINE_A", "BUS_A", cb_a), ("LINE_B", "BUS_B", cb_b)):
-        cb_terms = [t for t in terminals_of(cb) if t is not None]
-        if end not in terms:
-            hits = [t for t in line_terms if t in cb_terms]
-            if len(hits) != 1:
-                raise _terminal_help(end, line, cb, line_terms, cb_terms)
-            terms[end] = hits[0]
-        if bus not in terms:
-            rest = [t for t in cb_terms if t is not terms[end]]
-            if terms[end] not in cb_terms or len(rest) != 1:
-                raise _terminal_help(bus, line, cb, line_terms, cb_terms)
-            terms[bus] = rest[0]
+    auto = locate_line_terminals(line, cb_a, cb_b, log, find_bus="BUS_A" not in cfg.terminals)
+    terms = {r: auto[r] for r in cfg.roles if r in auto}
+    for r, ref in cfg.terminals.items():
+        terms[r] = find_terminal_by_name(app, ref, f"advanced.terminals.{r}")
+        if r in auto and auto[r] is not terms[r]:
+            log.warn(f"advanced.terminals.{r} = '{terms[r].GetFullName()}' differs from the terminal "
+                     f"found automatically ('{auto[r].GetFullName()}'). Using the config value.")
+        elif r in auto:
+            log.info(f"advanced.terminals.{r} matches the terminal found automatically.")
     roles = cfg.roles
     if len({id(terms[r]) for r in roles}) != len(roles):
         raise StudyError("Two recording locations resolve to the same terminal; set advanced.terminals.")
     log.info("Recording locations:")
     for r in roles:
-        log.info(f"  {r:<6} = {terms[r].GetFullName()}")
+        log.info(f"  {r:<6} = {terms[r].GetFullName()}  ({ROLE_LABELS[r]})")
 
-    wants = {cb_a: "open", cb_b: "closed"}
+    wants = {cb_a: "open", cb_b: "open"}
     set_breakers(wants, log)
     checks = network_state_check(app, cfg, [line, cb_a, cb_b, *terms.values()], wants, log)
-    conns = report_connections(terms["BUS_B"], [cb_b, line], "Busbar B", log)
+    path = {"object": auto["LINE_A"].GetFullName(), "ok": auto["path_closed"],
+            "check": f"switches {cb_a.loc_name} -> line end {auto['LINE_A'].loc_name}",
+            "expected": "closed", "actual": "closed" if auto["path_closed"] else "OPEN",
+            "note": "" if auto["path_closed"] else "closing breaker A would not energise the line"}
+    log.table("Line side of breaker A:", [path])
+    checks.append(path)
     raise_if_failed(checks, "network state")
 
     channels = [c for r in roles for c in voltage_channels(cfg, r, terms[r])]
@@ -1201,9 +1330,9 @@ def setup_line(app, cfg: Config, log: Log) -> Setup:
         xlabel="Breaker A closing instant (ms)", switched=cb_a, roles=roles,
         channels=channels, unom=unom,
         record={"line": line.GetFullName(), "breaker_a_switched": cb_a.GetFullName(),
-                "breaker_b_closed": cb_b.GetFullName(),
+                "breaker_b_open": cb_b.GetFullName(), "line_end_a": auto["LINE_A"].GetFullName(),
                 "locations": {r: {"terminal": terms[r].GetFullName(), "unom_kv": unom[r]} for r in roles},
-                "network_state_checks": checks, "busbar_b_connections": conns})
+                "network_state_checks": checks})
 
 
 # ---- transformer specifics ---------------------------------------------------
@@ -1385,10 +1514,17 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
         if terms[role] is None:
             raise StudyError(f"Transformer {role} side ({sides[role]}) is not connected to a terminal.")
     cb_terms = [t for t in terminals_of(cb) if t is not None]
-    if terms["HV"] not in cb_terms:
-        raise StudyError(f"Breaker '{cb.loc_name}' connects [{', '.join(t.loc_name for t in cb_terms)}], "
-                         f"not the transformer HV terminal '{terms['HV'].loc_name}'.")
-    source = next(t for t in cb_terms if t is not terms["HV"])
+    paths = [(side, switch_path(side, terms["HV"], [cb], closed_only=False)) for side in cb_terms]
+    paths = sorted([(len(p), side, p) for side, p in paths if p is not None], key=lambda x: x[0])
+    if len(cb_terms) != 2 or not paths or (len(paths) > 1 and paths[0][0] == paths[1][0]):
+        raise StudyError(f"Breaker '{cb.loc_name}' (connects [{', '.join(t.loc_name for t in cb_terms)}]) "
+                         f"does not lead to the transformer HV terminal '{terms['HV'].loc_name}' "
+                         f"through switches. Check the breaker name.")
+    _, trf_side, bay_switches = paths[0]
+    source = next(t for t in cb_terms if t is not trf_side)
+    if bay_switches:
+        log.info(f"Between '{cb.loc_name}' and the HV terminal: "
+                 + ", ".join(c.loc_name for c in bay_switches))
     log.info("Recording locations:")
     for r in ("HV", "MV"):
         log.info(f"  {r:<2} = {terms[r].GetFullName()}")
@@ -1396,7 +1532,14 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
     wants = {cb: "open"}
     set_breakers(wants, log)
     checks = network_state_check(app, cfg, [trf, cb, source, terms["HV"], terms["MV"]], wants, log)
-    conns = {"HV": report_connections(terms["HV"], [cb, trf], "HV terminal", log),
+    open_bay = [c.loc_name for c in bay_switches if not is_closed(c)]
+    bay = {"object": terms["HV"].GetFullName(), "ok": not open_bay,
+           "check": f"switches {cb.loc_name} -> HV terminal {terms['HV'].loc_name}",
+           "expected": "closed", "actual": "OPEN: " + ", ".join(open_bay) if open_bay else "closed",
+           "note": "closing the breaker would not energise the transformer" if open_bay else ""}
+    log.table("Transformer side of the breaker:", [bay])
+    checks.append(bay)
+    conns = {"HV": report_connections(terms["HV"], [cb, trf, *bay_switches], "HV terminal", log),
              "MV": report_connections(terms["MV"], [trf], "MV terminal", log)}
     if "LV" in sides and terminal_at(trf, sides["LV"]) is not None:
         conns["LV"] = report_connections(terminal_at(trf, sides["LV"]), [trf], "LV terminal", log)

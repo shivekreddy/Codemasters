@@ -90,7 +90,7 @@ Each new batch of runs creates **new** ElmRes objects with the next revision.
 
 - `closing_ms`, `time_of_peak_s`, `pu_base_kV`, `limit_pu`, `margin_pct`
 - Peak columns: `<side>_<quantity>_<phase>_pk`
-  - side: `HV`, `MV` (transformers); `LINE_A`, `LINE_B`, `BUS_A`, `BUS_B` (lines)
+  - side: `HV`, `MV` (transformers); `BUS_A` (sending busbar), `LINE_B` (receiving-end line node) (lines)
   - quantity: `Vpg` (phase-to-ground), `Vll` (line-to-line), `I` (current)
   - phase: `A`, `B`, `C`, `max`
   - e.g. `HV_Vpg_A_pk`, `MV_Vll_max_pk`, `HV_I_C_pk`

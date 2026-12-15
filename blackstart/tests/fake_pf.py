@@ -187,7 +187,7 @@ class FakeComSim(FakeCmd):
         res.data = []
         for obj, var in res.vars:
             if obj.cls == "ElmTerm":
-                role, unom = app.role_of[obj.loc_name], obj.GetAttribute("uknom")
+                role, unom = app.role_of.get(obj.loc_name, "X"), obj.GetAttribute("uknom")
             else:
                 role, unom = ("HV" if ":bushv:" in var else "MV"), 0.0
             live = role in app.live_always
@@ -220,8 +220,8 @@ class FakeApp:
         self.inc.SetAttribute("p_event", self.events)
         self._n = 0
 
-        def term(nm, kv=unom):
-            return FakeObj(nm, "ElmTerm", self.grid, uknom=kv)
+        def term(nm, kv=unom, usage=2):
+            return FakeObj(nm, "ElmTerm", self.grid, uknom=kv, iUsage=usage)
 
         def connect(elm, attr, t):
             self._n += 1
@@ -235,13 +235,21 @@ class FakeApp:
 
         self.connect, self.branch, self.term = connect, branch, term
         if kind == "line":
-            bus_a, line_a, line_b, bus_b, x = (term(n) for n in ("BUSA_T", "LINEA_T", "LINEB_T", "BUSB_T", "X_T"))
-            self.role_of = {"BUSA_T": "BUS_A", "LINEA_T": "LINE_A", "LINEB_T": "LINE_B",
-                            "BUSB_T": "BUS_B", "X_T": "X", "BAY_T": "X"}
+            # substation bays as in the real model: busbars - selector disconnectors - node -
+            # breaker - node - line disconnector - line end (junction node)
+            bb1, bb2, bus_b = term("BB1_T", usage=0), term("BB2_T", usage=0), term("BUSB_T", usage=0)
+            na1, na2, nb1, nb2, x = (term(n) for n in ("NA1_T", "NA2_T", "NB1_T", "NB2_T", "X_T"))
+            line_a, line_b = term("LINEA_T", usage=1), term("LINEB_T", usage=1)
+            self.role_of = {"BB1_T": "BUS_A", "LINEB_T": "LINE_B"}
             self.live_always = {"BUS_A"}
-            self.cb_a = branch("CB_A", "ElmCoup", bus_a, line_a, on_off=1)
+            self.sra = branch("A_SRA", "ElmCoup", bb1, na1, on_off=1)
+            self.srb = branch("A_SRB", "ElmCoup", bb2, na1, on_off=0)
+            self.cb_a = branch("CB_A", "ElmCoup", na1, na2, on_off=1)
+            self.sl_a = branch("A_SL", "ElmCoup", na2, line_a, on_off=1)
             self.line = branch("Line 1", "ElmLne", line_a, line_b)
-            self.cb_b = branch("CB_B", "ElmCoup", line_b, bus_b, on_off=0)
+            self.sl_b = branch("B_SL", "ElmCoup", line_b, nb1, on_off=1)
+            self.cb_b = branch("CB_B", "ElmCoup", nb1, nb2, on_off=1)
+            self.sr_b = branch("B_SRA", "ElmCoup", nb2, bus_b, on_off=1)
             self.cb_x = branch("CB_X", "ElmCoup", bus_b, x, on_off=0)
             self.load = FakeObj("Load X", "ElmLod", self.grid, outserv=1)
             connect(self.load, "bus1", bus_b)
@@ -257,7 +265,9 @@ class FakeApp:
                                n3tmn_h=1, n3tmx_h=21, n3tp0_h=11, du3tp_h=du,
                                n3tmn_m=0, n3tmx_m=0, n3tp0_m=0, du3tp_m=0.0,
                                n3tmn_l=0, n3tmx_l=0, n3tp0_l=0, du3tp_l=0.0)
-            self.cb = branch("TR413_VS380", "ElmCoup", src, hv, on_off=1)
+            node = term("TRN_T")
+            self.cb = branch("TR413_VS380", "ElmCoup", src, node, on_off=1)
+            self.st = branch("TR413_ST", "ElmCoup", node, hv, on_off=1)    # disconnector in the bay
             self.trf = FakeObj("LLS TR413", "ElmTr3", self.grid, typ_id=self.typ,
                                n3tap_h=11, n3tap_m=0, n3tap_l=0,
                                iResFlux=0, PsiresA=0.0, PsiresB=0.0, cPsiresC=0.0,
