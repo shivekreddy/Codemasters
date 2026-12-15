@@ -1,0 +1,53 @@
+# Line energisation study config: the only file to edit.
+# Engine: line_energisation.py (same folder). Activate the study case in PowerFactory first.
+
+mode: check            # check -> run once objects and variables are confirmed
+                       # run | check | extract | plots
+
+study_code: MAG        # first field of every generated name (A-Z, 0-9, _ -)
+
+line:
+  code: EEM-ZL1        # short code used in event, result and file names
+  name: "PF line loc_name"          # ElmLne loc_name, exactly as in PowerFactory
+  parent: ""                        # optional: parent folder/grid name if the name repeats
+
+sending_breaker:                    # ElmCoup, closed from the start
+  name: "PF sending breaker loc_name"
+  parent: ""
+
+receiving_breaker:                  # ElmCoup, closed by the 21 events
+  name: "PF receiving breaker loc_name"
+  parent: ""
+
+# Recording locations are found automatically from the breaker connections.
+# Only fill these in if the check says it cannot work them out (ElmTerm loc_name).
+terminals:
+  SEND: ""             # line terminal at the sending end
+  RECV: ""             # line terminal at the receiving end
+  RBUS: ""             # busbar behind the receiving-end breaker
+
+output_root: 'C:\Projects\Magnum Blackstart\Simulation Results'
+
+simulation:
+  t_start_s: -0.1
+  t_stop_s: 5.0
+  step_us: 50          # EMT step in microseconds
+  first_close_s: 0.0   # closing instant 0 ms happens at this simulation time
+
+limit_pu: 1.56         # CIGRE TB 568, applied to every voltage channel
+
+plot:
+  window_ms: [-20, 750]   # event plots, relative to the closing instant
+
+# PowerFactory result variables (phase suffix :A :B :C is added by the engine).
+# Change only if the check reports a variable as missing.
+variables:
+  Vpg_pu: "m:u"
+  Vll_pu: "m:ul"
+  Vpg_kV: "m:U"
+  Vll_kV: "m:Ul"
+
+set_initial_state: true    # set sending CLOSED / receiving OPEN if they are not
+
+extract_revision:          # mode extract: revision number to re-extract, e.g. 1 for r01
+plots_folder: ""           # mode plots: run folder name (e.g. r01_20261215-101500_dt050u)
