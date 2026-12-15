@@ -1,0 +1,87 @@
+# =============================================================================
+#  Black-start energisation studies: the ONLY file to edit
+#  Code: blackstart.py (same folder). Do not edit the code.
+#
+#  Every line marked  <-- EDIT  is yours to fill in. Leave everything else alone.
+#  Fixed in the code (agreed for Magnum): 5 s stop, 50 µs step, start -0.1 s,
+#  closing instants 0-20 ms, limit 1.56 p.u., residual flux +0.70/-0.35/-0.35 p.u.,
+#  and all EMT settings (checked and corrected by the script).
+# =============================================================================
+
+run: line                 # <-- EDIT  which study to run: line | transformer
+                          #           (a ComPython input parameter "study" overrides this)
+
+study_code: MAG           # <-- EDIT  first field of every generated name (A-Z, 0-9, _ -)
+output_root: 'C:\Projects\Magnum Blackstart\Simulation Results'   # <-- EDIT
+
+
+# -----------------------------------------------------------------------------
+#  Line energisation
+#    source busbar --[breaker A]-- line --[breaker B]-- busbar B (nothing connected)
+#    Breaker B is closed from the start; breaker A is closed by the 21 events.
+# -----------------------------------------------------------------------------
+line_energisation:
+  mode: check                       # <-- EDIT  check first, then run   (check | run | extract | plots)
+  study_case: "Line energisation case"   # <-- EDIT  must be the ACTIVE study case
+
+  line:
+    code: DIM-LLS-W                 # <-- EDIT  short code used in file and object names
+    name: "DIM-LLS380 W"            # <-- EDIT  ElmLne name exactly as in PowerFactory
+
+  breaker_a:                        # source side, swept 0-20 ms (ElmCoup)
+    name: "LLSW_VS"                 # <-- EDIT
+  breaker_b:                        # far end, closed from the start (ElmCoup)
+    name: "DIMW_VS"                 # <-- EDIT
+
+  checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
+    in_service: []                  #   e.g. ["FL4 - ENGIE.ElmSym"]
+    out_of_service: []              #   e.g. ["DIM-LLS380 Z.ElmLne"]
+    closed: []                      #   e.g. ["LLS380-FL4.ElmCoup"]
+    open: []                        #   e.g. ["DIM TR405_VS380.ElmCoup"]
+
+  extract_revision:                 # only for mode extract: e.g. 1 to re-read r01
+  plots_folder: ""                  # only for mode plots: run folder, e.g. r01_20261215-101500_dt050u
+
+
+# -----------------------------------------------------------------------------
+#  Transformer energisation
+#    source busbar --[breaker]-- transformer (nothing connected on MV / LV)
+#    The script sets residual flux, checks stray capacitance and sets the tap to
+#    the position that gives the lowest MV voltage, then closes the breaker 21 times.
+# -----------------------------------------------------------------------------
+trf_energisation:
+  mode: check                       # <-- EDIT  check first, then run   (check | run | extract | plots)
+  study_case: "Transformer energisation case"   # <-- EDIT  must be the ACTIVE study case
+
+  transformer:
+    code: LLS-TR413                 # <-- EDIT  short code used in file and object names
+    name: "LLS TR413"               # <-- EDIT  ElmTr3 / ElmTr2 name exactly as in PowerFactory
+
+  breaker:                          # closes to energise the transformer (ElmCoup)
+    name: "TR413_VS380"             # <-- EDIT
+
+  checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
+    in_service: []
+    out_of_service: []
+    closed: []
+    open: []
+
+  extract_revision:                 # only for mode extract
+  plots_folder: ""                  # only for mode plots
+
+
+# =============================================================================
+#  ADVANCED: do not change unless a check tells you to.
+# =============================================================================
+advanced:
+  # PowerFactory result variable names (phase suffix :A/:B/:C is added by the code)
+  variables:
+    Vpg_pu: "m:u"
+    Vll_pu: "m:ul"
+    Vpg_kV: "m:U"
+    Vll_kV: "m:Ul"
+    I_kA: "m:i"          # transformer winding current, used as m:i:bushv:A etc.
+
+  # Recording terminals are found automatically. Only if the check cannot find
+  # them: line -> LINE_A, LINE_B, BUS_A, BUS_B; transformer -> HV, MV (ElmTerm names).
+  terminals: {}

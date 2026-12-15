@@ -1,8 +1,10 @@
-"""Minimal stand-in for the PowerFactory API used by line_energisation.py.
+"""Minimal stand-in for the PowerFactory API used by blackstart.py.
 
-Only what the engine calls is modelled. The EMT "simulation" writes synthetic
+Only what the code calls is modelled. The EMT "simulation" writes synthetic
 50 Hz waveforms whose transient size depends on the closing instant, so peak
-extraction, CSV writing and plotting can be checked end to end.
+extraction, CSV writing and plotting can be checked end to end. A load flow
+sets the MV terminal voltage from the transformer tap, so the tap logic can be
+tested too.
 """
 
 from __future__ import annotations
@@ -21,17 +23,21 @@ class FakeObj:
         if parent is not None:
             parent.children.append(self)
 
-    # attribute access as in PowerFactory
     def GetAttribute(self, name):
         if name not in self._attrs:
             raise AttributeError(f"{self.cls} has no attribute {name}")
         return self._attrs[name]
 
     def SetAttribute(self, name, value):
+        if name not in self._attrs and not name.startswith("m:"):
+            raise AttributeError(f"{self.cls} has no attribute {name}")
         self._attrs[name] = value
 
     def GetParent(self):
         return self._parent
+
+    def GetClassName(self):
+        return self.cls
 
     def GetFullName(self):
         parts, o = [], self
@@ -39,9 +45,6 @@ class FakeObj:
             parts.append(f"{o.loc_name}.{o.cls}")
             o = o._parent
         return "\\".join(reversed(parts))
-
-    def GetClassName(self):
-        return self.cls
 
     def GetContents(self, pattern="*", recursive=0):
         out = []
@@ -67,21 +70,19 @@ class FakeObj:
 class FakeRes(FakeObj):
     def __init__(self, name, parent):
         super().__init__(name, "ElmRes", parent)
-        self.vars = []            # [(obj, varname)]
+        self.vars = []
         self.time = []
-        self.data = []            # per column list
-        self.loaded = False
+        self.data = []
 
     def AddVariable(self, obj, var):
         self.vars.append((obj, var))
         return 0
 
     def Load(self):
-        self.loaded = True
         return None
 
     def Release(self):
-        self.loaded = False
+        pass
 
     def FindColumn(self, obj, var):
         for i, (o, v) in enumerate(self.vars):
@@ -95,9 +96,7 @@ class FakeRes(FakeObj):
     def GetValue(self, row, col):
         if not 0 <= row < len(self.time):
             return [1, 0.0]
-        if col == -1:
-            return [0, self.time[row]]
-        return [0, self.data[col][row]]
+        return [0, self.time[row] if col == -1 else self.data[col][row]]
 
     def FindMaxInColumn(self, col):
         ys = self.data[col]
@@ -111,25 +110,31 @@ class FakeRes(FakeObj):
 
 
 def transient_amp(closing_ms):
-    """Synthetic overshoot that depends on the closing instant (peaks near 10 ms)."""
+    """Synthetic overshoot that depends on the closing instant (largest at 10 ms)."""
     return 0.7 * abs(math.sin(math.pi * closing_ms / 20.0))
 
 
-def waveform(var, role, t, t_close, closing_ms, unom):
-    """Instantaneous value for one variable at time t."""
-    base, phase = var.rsplit(":", 1)
+def waveform(var, role, live_always, t, t_close, closing_ms, unom):
+    parts = var.split(":")
+    phase = parts[-1]
     shift = {"A": 0.0, "B": -2 * math.pi / 3, "C": 2 * math.pi / 3}[phase]
-    ll = base in ("m:ul", "m:Ul")
-    if ll:
+    w = 2 * math.pi * 50
+    if parts[1] == "i":                              # transformer winding current, kA
+        if t < t_close or role != "HV":              # nothing connected on MV
+            return 0.0
+        inrush = (0.5 + 2.0 * transient_amp(closing_ms)) * math.exp(-(t - t_close) / 0.05)
+        return inrush * max(0.0, math.sin(w * t + shift)) + 0.01 * math.sin(w * t + shift)
+    base = ":".join(parts[:2])
+    if base in ("m:ul", "m:Ul"):
         shift += math.pi / 6
-    energised = role == "BUS_A" or t >= t_close
-    if not energised:
+    if not (live_always or t >= t_close):
         pu = 0.0
     else:
         amp = 1.0
         if t >= t_close:
-            amp += transient_amp(closing_ms) * math.exp(-(t - t_close) / 0.02) * (1.2 if role in ("LINE_B", "BUS_B") else 1.0)
-        pu = amp * math.sin(2 * math.pi * 50 * t + shift)
+            far = role in ("LINE_B", "BUS_B", "MV")
+            amp += transient_amp(closing_ms) * math.exp(-(t - t_close) / 0.02) * (1.2 if far else 1.0)
+        pu = amp * math.sin(w * t + shift)
     if base == "m:U":
         return pu * unom * math.sqrt(2 / 3)
     if base == "m:Ul":
@@ -137,22 +142,33 @@ def waveform(var, role, t, t_close, closing_ms, unom):
     return pu
 
 
-class FakeComInc(FakeObj):
-    def __init__(self, parent, app):
-        super().__init__("Initial Conditions", "ComInc", parent,
-                         iopt_sim="rms", tstart=0.0, dtemt=1e-4, p_resvar=None, p_event=None)
+class FakeCmd(FakeObj):
+    def __init__(self, name, cls, parent, app, **attrs):
+        super().__init__(name, cls, parent, **attrs)
         self.app = app
 
+
+class FakeComInc(FakeCmd):
     def Execute(self):
         self.app.calls.append("ComInc")
         return self.app.fail_inc
 
 
-class FakeComSim(FakeObj):
-    def __init__(self, parent, app):
-        super().__init__("Simulation", "ComSim", parent, tstop=1.0)
-        self.app = app
+class FakeComLdf(FakeCmd):
+    def Execute(self):
+        app = self.app
+        app.calls.append("ComLdf")
+        if app.fail_ldf:
+            return 1
+        if app.kind == "trf":
+            n = app.trf.GetAttribute("n3tap_h")
+            ratio = 1 + (n - app.typ.GetAttribute("n3tp0_h")) * app.typ.GetAttribute("du3tp_h") / 100
+            u = (ratio if app.invert_ldf else 1 / ratio) if app.cb.GetAttribute("on_off") else 0.0
+            app.mv.SetAttribute("m:u", u)
+        return 0
 
+
+class FakeComSim(FakeCmd):
     def Execute(self):
         app = self.app
         app.calls.append("ComSim")
@@ -165,73 +181,102 @@ class FakeComSim(FakeObj):
             closing_ms = int(evts[0].loc_name.rsplit("_T", 1)[1])
         else:
             t_close, closing_ms = float("inf"), 0
-        dt = inc.GetAttribute("dtemt")
-        t0 = inc.GetAttribute("tstart")
-        t1 = self.GetAttribute("tstop")
+        dt, t0, t1 = inc.GetAttribute("dtemt"), inc.GetAttribute("tstart"), self.GetAttribute("tstop")
         n = int(round((t1 - t0) / dt)) + 1
         res.time = [t0 + i * dt for i in range(n)]
         res.data = []
         for obj, var in res.vars:
-            role = app.role_of[obj.loc_name]
-            unom = obj.GetAttribute("uknom")
-            res.data.append([waveform(var, role, t, t_close, closing_ms, unom) for t in res.time])
+            if obj.cls == "ElmTerm":
+                role, unom = app.role_of[obj.loc_name], obj.GetAttribute("uknom")
+            else:
+                role, unom = ("HV" if ":bushv:" in var else "MV"), 0.0
+            live = role in app.live_always
+            res.data.append([waveform(var, role, live, t, t_close, closing_ms, unom) for t in res.time])
         return app.fail_sim
 
 
 class FakeApp:
-    """BUSA_T --[CB_A]-- LINEA_T ==[Line 1]== LINEB_T --[CB_B]-- BUSB_T (+ open CB_X, load out)."""
+    """kind='line': BUSA_T --[CB_A]-- LINEA_T ==[Line 1]== LINEB_T --[CB_B]-- BUSB_T (+ open CB_X, load out)
+    kind='trf':  SRC_T --[TR413_VS380]-- HV_T ==[LLS TR413 (ElmTr3)]== MV_T / LV_T (+ open CB_MV),
+                 plus LLS TR412 with residual flux on (must be switched off)."""
 
-    def __init__(self, unom=380.0, extra_line=False):
-        self.messages = []
-        self.calls = []
-        self.fail_inc = 0
-        self.fail_sim = 0
+    def __init__(self, kind="line", unom=380.0, extra_line=False, du=1.25):
+        self.kind = kind
+        self.messages, self.calls = [], []
+        self.fail_inc = self.fail_sim = self.fail_ldf = 0
+        self.invert_ldf = False
         self.project = FakeObj("Magnum", "IntPrj")
         self.grid = FakeObj("Grid", "ElmNet", self.project)
         cases = FakeObj("Study Cases", "IntPrjfolder", self.project)
-        self.case = FakeObj("Line energisation case", "IntCase", cases)
-        self.inc = FakeComInc(self.case, self)
-        self.sim = FakeComSim(self.case, self)
+        name = "Line energisation case" if kind == "line" else "Transformer energisation case"
+        self.case = FakeObj(name, "IntCase", cases)
+        self.inc = FakeComInc("Initial Conditions", "ComInc", self.case, self,
+                              iopt_sim="rms", iopt_net="sym", iopt_show=0, iopt_adapt=1,
+                              dtemt=1e-4, tstart=0.0, iopt_sync=1, ciopt_sample=1,
+                              p_resvar=None, p_event=None)
+        self.sim = FakeComSim("Simulation", "ComSim", self.case, self, tstop=1.0)
+        self.ldf = FakeComLdf("Load Flow", "ComLdf", self.case, self, iopt_at=1)
         self.events = FakeObj("Simulation Events/Fault", "IntEvt", self.case)
         self.inc.SetAttribute("p_event", self.events)
+        self._n = 0
 
-        def term(name):
-            return FakeObj(name, "ElmTerm", self.grid, uknom=unom)
-
-        n = iter(range(100))
+        def term(nm, kv=unom):
+            return FakeObj(nm, "ElmTerm", self.grid, uknom=kv)
 
         def connect(elm, attr, t):
-            cub = FakeObj(f"Cub_{next(n)}", "StaCubic", t, cterm=t, obj_id=elm)
-            elm.SetAttribute(attr, cub)
+            self._n += 1
+            elm._attrs[attr] = FakeObj(f"Cub_{self._n}", "StaCubic", t, cterm=t, obj_id=elm)
 
-        def branch(name, cls, t1, t2, **attrs):
-            elm = FakeObj(name, cls, self.grid, **attrs)
+        def branch(nm, cls, t1, t2, **attrs):
+            elm = FakeObj(nm, cls, self.grid, **attrs)
             connect(elm, "bus1", t1)
             connect(elm, "bus2", t2)
             return elm
 
-        bus_a, line_a, line_b, bus_b, x = (term(n_) for n_ in
-                                           ("BUSA_T", "LINEA_T", "LINEB_T", "BUSB_T", "X_T"))
-        self.role_of = {"BUSA_T": "BUS_A", "LINEA_T": "LINE_A", "LINEB_T": "LINE_B",
-                        "BUSB_T": "BUS_B", "X_T": "X"}
-        self.cb_a = branch("CB_A", "ElmCoup", bus_a, line_a, on_off=1)
-        self.line = branch("Line 1", "ElmLne", line_a, line_b)
-        self.cb_b = branch("CB_B", "ElmCoup", line_b, bus_b, on_off=0)
-        self.cb_x = branch("CB_X", "ElmCoup", bus_b, x, on_off=0)      # open bay on busbar B
-        self.load = FakeObj("Load X", "ElmLod", self.grid, outserv=1)
-        connect(self.load, "bus1", bus_b)
-        if extra_line:
-            other = FakeObj("Other", "ElmNet", self.project)
-            FakeObj("Line 1", "ElmLne", other, bus1=None, bus2=None)
+        self.connect, self.branch, self.term = connect, branch, term
+        if kind == "line":
+            bus_a, line_a, line_b, bus_b, x = (term(n) for n in ("BUSA_T", "LINEA_T", "LINEB_T", "BUSB_T", "X_T"))
+            self.role_of = {"BUSA_T": "BUS_A", "LINEA_T": "LINE_A", "LINEB_T": "LINE_B",
+                            "BUSB_T": "BUS_B", "X_T": "X", "BAY_T": "X"}
+            self.live_always = {"BUS_A"}
+            self.cb_a = branch("CB_A", "ElmCoup", bus_a, line_a, on_off=1)
+            self.line = branch("Line 1", "ElmLne", line_a, line_b)
+            self.cb_b = branch("CB_B", "ElmCoup", line_b, bus_b, on_off=0)
+            self.cb_x = branch("CB_X", "ElmCoup", bus_b, x, on_off=0)
+            self.load = FakeObj("Load X", "ElmLod", self.grid, outserv=1)
+            connect(self.load, "bus1", bus_b)
+            if extra_line:
+                other = FakeObj("Other", "ElmNet", self.project)
+                FakeObj("Line 1", "ElmLne", other, bus1=None, bus2=None)
+        else:
+            src, hv = term("SRC_T"), term("HV_T")
+            self.mv, lv, x = term("MV_T", 150.0), term("LV_T", 20.0), term("X_T", 150.0)
+            self.role_of = {"SRC_T": "SRC", "HV_T": "HV", "MV_T": "MV", "LV_T": "LV", "X_T": "X"}
+            self.live_always = set()
+            self.typ = FakeObj("TR 380/150", "TypTr3", self.project,
+                               n3tmn_h=1, n3tmx_h=21, n3tp0_h=11, du3tp_h=du,
+                               n3tmn_m=0, n3tmx_m=0, n3tp0_m=0, du3tp_m=0.0,
+                               n3tmn_l=0, n3tmx_l=0, n3tp0_l=0, du3tp_l=0.0)
+            self.cb = branch("TR413_VS380", "ElmCoup", src, hv, on_off=1)
+            self.trf = FakeObj("LLS TR413", "ElmTr3", self.grid, typ_id=self.typ,
+                               n3tap_h=11, n3tap_m=0, n3tap_l=0,
+                               iResFlux=0, PsiresA=0.0, PsiresB=0.0, cPsiresC=0.0,
+                               i_cap=1, Cg_h=0.005, Cg_m=0.01, Cg_l=0.0, Cc1_hm=0.001,
+                               Cc1_ml=0.0, Cc1_lh=0.0, Cc0_hm=0.0, Cc0_ml=0.0, Cc0_lh=0.0)
+            connect(self.trf, "bushv", hv)
+            connect(self.trf, "busmv", self.mv)
+            connect(self.trf, "buslv", lv)
+            self.cb_mv = branch("CB_MV", "ElmCoup", self.mv, x, on_off=0)
+            self.other_trf = FakeObj("LLS TR412", "ElmTr3", self.grid, iResFlux=1,
+                                     PsiresA=0.7, PsiresB=-0.35, cPsiresC=-0.35)
         self.network = [o for o in self._walk(self.project)
-                        if o.cls in ("ElmLne", "ElmCoup", "ElmTerm", "ElmLod")]
+                        if o.cls in ("ElmLne", "ElmCoup", "ElmTerm", "ElmLod", "ElmTr3", "ElmTr2")]
 
     def _walk(self, o):
         yield o
         for c in o.children:
             yield from self._walk(c)
 
-    # ---- PowerFactory API -------------------------------------------------
     def GetCalcRelevantObjects(self, pattern):
         return [o for o in self.network if fnmatch.fnmatchcase(f"{o.loc_name}.{o.cls}", pattern)]
 
@@ -242,12 +287,9 @@ class FakeApp:
         return self.project
 
     def GetFromStudyCase(self, name):
-        if name == "ComInc":
-            return self.inc
-        if name == "ComSim":
-            return self.sim
-        if name == "IntEvt":
-            return self.events
+        cmds = {"ComInc": self.inc, "ComSim": self.sim, "ComLdf": self.ldf, "IntEvt": self.events}
+        if name in cmds:
+            return cmds[name]
         if name.endswith(".ElmRes"):
             loc = name[:-len(".ElmRes")]
             for c in self.case.children:

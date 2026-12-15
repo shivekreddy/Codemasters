@@ -46,7 +46,7 @@ give 39 characters, inside the 40-character limit.
 | Object | Name | Example |
 |---|---|---|
 | Study case folder | `MAG_<Src>_<Seq>` | `MAG_G1_A` |
-| Study case (copied from the base case) | `CASE` | `MAG_G1_A_S03_TRF_EEM-TR401` |
+| Study case | set by you (`study_case` in the YAML) | `Transformer energisation case` |
 | Operational scenario | `CASE` | same as the study case |
 | Switch event (EvtSwitch) | `EVT` | `MAG_G1_A_S03_TRF_EEM-TR401_T07` |
 | Result file (ElmRes) | `RES` | `MAG_G1_A_S03_TRF_EEM-TR401_T07_r02` |

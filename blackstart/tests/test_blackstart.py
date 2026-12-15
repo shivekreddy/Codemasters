@@ -1,0 +1,507 @@
+import builtins
+import csv
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import blackstart as bs  # noqa: E402
+from fake_pf import FakeApp, FakeObj, transient_amp  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def short_simulation(monkeypatch):
+    """Real runs are 5 s at 50 µs; the fake uses 0.3 s at 200 µs to keep tests fast."""
+    monkeypatch.setattr(bs, "T_STOP_S", 0.3)
+    monkeypatch.setattr(bs, "STEP_S", 200e-6)
+    monkeypatch.setattr(bs, "PLOT_WINDOW_MS", (-20.0, 150.0))
+
+
+def raw_config(tmp_path, run="line", line=None, trf=None, **top):
+    raw = {
+        "run": run, "study_code": "MAG", "output_root": str(tmp_path / "out"),
+        "line_energisation": {
+            "mode": "run", "study_case": "Line energisation case",
+            "line": {"code": "DIM-LLS-W", "name": "Line 1"},
+            "breaker_a": {"name": "CB_A"}, "breaker_b": {"name": "CB_B"},
+            "checks": {"in_service": [], "out_of_service": [], "closed": [], "open": []},
+        },
+        "trf_energisation": {
+            "mode": "run", "study_case": "Transformer energisation case",
+            "transformer": {"code": "LLS-TR413", "name": "LLS TR413"},
+            "breaker": {"name": "TR413_VS380"}, "checks": {},
+        },
+    }
+    raw["line_energisation"].update(line or {})
+    raw["trf_energisation"].update(trf or {})
+    raw.update(top)
+    return raw
+
+
+def cfg_for(tmp_path, run="line", **kw):
+    return bs.parse_config(raw_config(tmp_path, run, **kw))
+
+
+def log():
+    return bs.Log(None)
+
+
+def run(app, cfg, extract=False):
+    return bs.sweep(app, cfg, log(), extract_only=extract)
+
+
+def rows_of(path):
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+# ================================================================ config / names
+
+def test_names(tmp_path):
+    cfg = cfg_for(tmp_path)
+    assert cfg.event_name(7) == "MAG_OHL_DIM-LLS-W_T07"
+    assert cfg.result_name(20, 3) == "MAG_OHL_DIM-LLS-W_T20_r03"
+    assert cfg.closing_time_s(13) == pytest.approx(0.013)
+    t = cfg_for(tmp_path, "transformer")
+    assert t.event_name(0) == "MAG_TRF_LLS-TR413_T00" and t.roles == ("HV", "MV")
+    assert bs.format_step(50) == "050u" and bs.format_step(1000) == "1m"
+
+
+def test_real_settings_are_the_agreed_ones():
+    import importlib
+    fresh = importlib.reload(bs)       # undo the fixture's monkeypatching for this check
+    assert fresh.T_STOP_S == 5.0 and fresh.STEP_S == 50e-6 and fresh.T_START_S == -0.1
+    assert fresh.LIMIT_PU == 1.56 and fresh.FLUX_PU == {"A": 0.70, "B": -0.35, "C": -0.35}
+    settings = {(c, a): v for c, a, v, _, _ in fresh.emt_settings()}
+    assert settings[("ComInc", "iopt_sim")] == "ins" and settings[("ComInc", "iopt_show")] == 1
+    assert settings[("ComInc", "iopt_sync")] == 0 and settings[("ComInc", "ciopt_sample")] == 0
+    assert settings[("ComInc", "dtemt")] == 50e-6 and settings[("ComSim", "tstop")] == 5.0
+
+
+@pytest.mark.parametrize("kw, msg", [
+    (dict(study_code="MAG 2"), "may only contain"),
+    (dict(run="cable"), "'run' must be"),
+    (dict(line={"mode": "go"}), "mode"),
+    (dict(line={"line": {"code": "X" * 30, "name": "L"}}), "too long"),
+    (dict(line={"checks": {"open": ["CB_X"]}}), "Name.Class"),
+    (dict(line={"checks": {"closed": ["Load X.ElmLod"]}}), "must be an ElmCoup"),
+    (dict(line={"checks": {"open": ["CB_X.ElmCoup"], "closed": ["CB_X.ElmCoup"]}}), "both"),
+    (dict(line={"checks": {"maybe": []}}), "checks keys"),
+    (dict(line={"mode": "extract"}), "extract_revision"),
+    (dict(line={"study_case": ""}), "study_case"),
+    (dict(line={"breaker_b": {"name": ""}}), "breaker_b"),
+])
+def test_config_rejects(tmp_path, kw, msg):
+    run_ = kw.pop("run", "line")
+    with pytest.raises(bs.StudyError, match=msg):
+        bs.parse_config(raw_config(tmp_path, run_, **kw))
+
+
+def test_only_selected_study_is_validated(tmp_path):
+    raw = raw_config(tmp_path, "line")
+    raw["trf_energisation"]["transformer"] = {"code": "bad code!", "name": ""}
+    bs.parse_config(raw)                                   # line run ignores the trf section
+    with pytest.raises(bs.StudyError):
+        bs.parse_config(raw, study_override="transformer")
+
+
+def test_yaml_template_parses_for_both_studies():
+    import yaml
+    raw = yaml.safe_load((ROOT / "blackstart.yaml").read_text(encoding="utf-8"))
+    line = bs.parse_config(raw)
+    assert line.study == "line" and line.mode == "check"
+    assert line.element.name == "DIM-LLS380 W"
+    assert line.breakers["breaker_a"].name == "LLSW_VS" and line.breakers["breaker_b"].name == "DIMW_VS"
+    trf = bs.parse_config(raw, study_override="transformer")
+    assert trf.element.name == "LLS TR413" and trf.breakers["breaker"].name == "TR413_VS380"
+    assert trf.variables["I_kA"] == "m:i"
+
+
+def test_yaml_marks_every_user_field():
+    text = (ROOT / "blackstart.yaml").read_text(encoding="utf-8")
+    for key in ("run:", "study_code:", "output_root:", "mode:", "study_case:", "code:",
+                'name: "LLSW_VS"', 'name: "DIMW_VS"', 'name: "TR413_VS380"', "checks:"):
+        lines = [l for l in text.splitlines() if l.strip().startswith(key)]
+        assert lines and all("<-- EDIT" in l for l in lines), key
+
+
+# ================================================================ pure logic
+
+def test_peak_from_extremes():
+    assert bs.peak_from_extremes(1.2, 0.1, -1.5, 0.2) == (1.5, -1.5, 0.2)
+    assert bs.peak_from_extremes(1.6, 0.1, -1.5, 0.2) == (1.6, 1.6, 0.1)
+
+
+def test_summarise_verdict_and_kv_check(tmp_path):
+    cfg = cfg_for(tmp_path)
+    term = FakeObj("T", "ElmTerm", uknom=380.0)
+    chans = bs.voltage_channels(cfg, "LINE_A", term)
+    peaks = []
+    for c in chans:
+        pu = 1.7 if (c.quantity == "Vll" and c.phase == "B") else 1.2
+        v = pu if c.unit == "pu" else pu * bs.pu_peak_base_kv(380.0, c.quantity)
+        peaks.append(bs.Peak(c, v, v, 0.01))
+    s = bs.summarise(peaks, {"LINE_A": 380.0})
+    assert s.max_vll_pu == pytest.approx(1.7) and s.max_vll_at == "LINE_A B"
+    assert s.verdict == "FAIL" and s.kv_check == "OK" and s.max_i_ka is None
+    peaks[-1].peak_abs *= 1.1
+    assert bs.summarise(peaks, {"LINE_A": 380.0}).kv_check.startswith("MISMATCH")
+
+
+def test_safe_csv_buffers_when_locked(tmp_path, monkeypatch):
+    path = tmp_path / "p.csv"
+    w = bs.SafeCsv(path, ["a"], log())
+    real_open = builtins.open
+    locked = {"on": True}
+
+    def fake_open(p, mode="r", *a, **k):
+        if Path(p) == path and mode == "a" and locked["on"]:
+            raise PermissionError("locked")
+        return real_open(p, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    w.append([[1]])
+    w.append([[2]])
+    assert w.pending == [[1], [2]]
+    locked["on"] = False
+    w.append([[3]])
+    assert [r[0] for r in csv.reader(real_open(path))] == ["a", "1", "2", "3"]
+    with pytest.raises(FileExistsError):
+        bs.SafeCsv(path, ["a"], log())
+
+
+def test_safe_csv_backup_when_still_locked(tmp_path, monkeypatch):
+    path = tmp_path / "p.csv"
+    w = bs.SafeCsv(path, ["a"], log())
+    real_open = builtins.open
+
+    def fake_open(p, mode="r", *a, **k):
+        if Path(p) == path and mode == "a":
+            raise PermissionError()
+        return real_open(p, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    w.append([[1]])
+    w.close()
+    backups = list(tmp_path.glob("p_BACKUP_*.csv"))
+    assert len(backups) == 1 and "1" in backups[0].read_text()
+
+
+def test_next_revision_uses_disk_and_pf(tmp_path):
+    cfg = cfg_for(tmp_path)
+    assert bs.next_revision(cfg, []) == 1
+    (cfg.element_folder / "r04_20261215-000000_dt050u").mkdir(parents=True)
+    assert bs.next_revision(cfg, ["MAG_OHL_DIM-LLS-W_T00_r06", "other_r09"]) == 7
+    assert bs.next_revision(cfg, []) == 5
+
+
+# ================================================================ EMT settings
+
+def test_emt_settings_corrected_and_reported():
+    app = FakeApp()
+    lg = log()
+    rows = bs.ensure_emt_settings(app, lg)
+    inc = app.inc
+    assert inc.GetAttribute("iopt_sim") == "ins" and inc.GetAttribute("iopt_show") == 1
+    assert inc.GetAttribute("iopt_adapt") == 0 and inc.GetAttribute("iopt_sync") == 0
+    assert inc.GetAttribute("ciopt_sample") == 0 and inc.GetAttribute("tstart") == -0.1
+    assert inc.GetAttribute("dtemt") == pytest.approx(bs.STEP_S)
+    assert app.sim.GetAttribute("tstop") == pytest.approx(bs.T_STOP_S)
+    assert app.ldf.GetAttribute("iopt_at") == 0
+    assert all(r["ok"] for r in rows)
+    assert any("corrected" in l for l in lg.lines)
+
+
+def test_emt_optional_setting_missing_warns_required_missing_stops():
+    app = FakeApp()
+    del app.inc._attrs["iopt_adapt"]
+    rows = bs.ensure_emt_settings(app, log())
+    assert [r["ok"] for r in rows if r["check"] == "ComInc.iopt_adapt"] == [None]
+    del app.inc._attrs["iopt_show"]
+    with pytest.raises(bs.StudyError, match="iopt_show"):
+        bs.ensure_emt_settings(app, log())
+
+
+# ================================================================ line study
+
+def test_line_full_sweep(tmp_path):
+    app = FakeApp()
+    cfg = cfg_for(tmp_path)
+    folder = run(app, cfg)
+    evts = app.events.GetContents("*.EvtSwitch")
+    assert [e.loc_name for e in evts] == [cfg.event_name(ms) for ms in range(21)]
+    for ms, e in zip(range(21), evts):
+        assert e.GetAttribute("p_target") is app.cb_a
+        assert e.GetAttribute("time") == pytest.approx(ms / 1000)
+        assert e.GetAttribute("i_switch") == 1 and e.GetAttribute("i_allph") == 1
+    assert [e.loc_name for e in evts if not e.GetAttribute("outserv")] == [cfg.event_name(0)]
+    res = app.case.GetContents("*.ElmRes")
+    assert [r.loc_name for r in res] == [cfg.result_name(ms, 1) for ms in range(21)]
+    assert len(res[0].vars) == 4 * 4 * 3
+    assert app.cb_b.GetAttribute("on_off") == 1 and app.cb_a.GetAttribute("on_off") == 0
+    assert app.calls == ["ComInc", "ComSim"] * 21
+
+    assert folder.name.startswith("r01_") and folder.name.endswith("_dt200u")
+    p = "MAG_OHL_DIM-LLS-W_r01"
+    rows = rows_of(folder / f"{p}_peaks.csv")
+    assert [int(r["closing_ms"]) for r in rows] == list(range(21))
+    assert all(r["kV_pu_check"] == "OK" for r in rows)
+    assert len(rows_of(folder / f"{p}_peaks-long.csv")) == 21 * 48
+    assert len(list((folder / "plots").glob("*.png"))) == 21
+    assert len(list((folder / "waveforms").glob("*_window.csv"))) == 21
+    assert (folder / f"{p}_closing-sweep.png").stat().st_size > 10_000
+    assert (folder / f"{p}_closing-sweep-by-location.png").is_file()
+    meta = json.loads((folder / f"{p}_run.json").read_text())
+    assert meta["status"] == "complete" and meta["completed_instants_ms"] == list(range(21))
+    assert meta["locations"]["BUS_B"]["terminal"].endswith("BUSB_T.ElmTerm")
+    assert all(c["ok"] for c in meta["network_state_checks"])
+    assert all(r["ok"] is not False for r in meta["emt_settings"])
+    assert "Done in" in (folder / f"{p}_log.txt").read_text()
+
+
+def test_line_peaks_match_waveforms(tmp_path):
+    app = FakeApp()
+    cfg = cfg_for(tmp_path)
+    folder = run(app, cfg)
+    rows = {int(r["closing_ms"]): r for r in rows_of(folder / "MAG_OHL_DIM-LLS-W_r01_peaks.csv")}
+    names = {"m:u": "Vpg_{}_pu", "m:ul": "Vll_{}_pu", "m:U": "Vpg_{}_kV", "m:Ul": "Vll_{}_kV"}
+    for ms in (0, 7, 10, 20):
+        res = app.case.GetContents(f"{cfg.result_name(ms, 1)}.ElmRes")[0]
+        for col, (obj, var) in enumerate(res.vars):
+            base, ph = var.rsplit(":", 1)
+            key = f"{app.role_of[obj.loc_name]}_" + names[base].format(ph)
+            assert float(rows[ms][key]) == pytest.approx(max(abs(v) for v in res.data[col]), abs=1e-4)
+    worst = max(rows.values(), key=lambda r: float(r["worst_pu"]))
+    assert int(worst["closing_ms"]) == 10 and worst["verdict"] == "FAIL"
+    assert rows[0]["verdict"] == "PASS"
+
+
+def test_second_run_never_overwrites(tmp_path):
+    app = FakeApp()
+    cfg = cfg_for(tmp_path)
+    f1, f2 = run(app, cfg), run(app, cfg)
+    assert f1 != f2 and f2.name.startswith("r02_")
+    names = [r.loc_name for r in app.case.GetContents("*.ElmRes")]
+    assert len(names) == 42 and cfg.result_name(5, 2) in names
+    assert len(app.events.GetContents("*.EvtSwitch")) == 21
+
+
+def test_extract_and_plots_modes(tmp_path):
+    app = FakeApp()
+    folder = run(app, cfg_for(tmp_path))
+    calls = len(app.calls)
+    f = run(app, cfg_for(tmp_path, line={"mode": "extract", "extract_revision": 1}), extract=True)
+    assert f.name.startswith("r01_") and f.name.endswith("_extract") and len(app.calls) == calls
+    out = bs.replot(cfg_for(tmp_path, line={"mode": "plots", "plots_folder": folder.name}), log())
+    assert len(list(out.glob("*.png"))) == 23
+
+
+def test_line_check_mode_leaves_no_results(tmp_path):
+    app = FakeApp()
+    bs.check(app, cfg_for(tmp_path), log())
+    assert app.case.GetContents("*.ElmRes") == []
+    assert len(app.events.GetContents("*.EvtSwitch")) == 21
+    assert app.sim.GetAttribute("tstop") == pytest.approx(bs.T_STOP_S)
+    assert app.cb_a.GetAttribute("on_off") == 0 and app.cb_b.GetAttribute("on_off") == 1
+
+
+def test_wrong_study_case_stops(tmp_path):
+    app = FakeApp()
+    with pytest.raises(bs.StudyError, match="Active study case"):
+        bs.check(app, cfg_for(tmp_path, line={"study_case": "Other case"}), log())
+
+
+def test_missing_variable_is_reported(tmp_path):
+    app = FakeApp()
+    real = app.sim.Execute
+
+    def drop_last_column():
+        rc = real()
+        res = app.inc.GetAttribute("p_resvar")
+        res.data = res.data[:-1]
+        return rc
+
+    app.sim.Execute = drop_last_column
+    with pytest.raises(bs.StudyError, match="Variables missing"):
+        run(app, cfg_for(tmp_path))
+
+
+def test_simulation_failure_stops_and_records(tmp_path):
+    app = FakeApp()
+    app.fail_sim = 1
+    cfg = cfg_for(tmp_path)
+    with pytest.raises(bs.StudyError, match="ComSim"):
+        run(app, cfg)
+    folder = next(cfg.element_folder.iterdir())
+    assert json.loads(next(folder.glob("*_run.json")).read_text())["status"].startswith("stopped")
+
+
+def test_foreign_event_blocks_run(tmp_path):
+    app = FakeApp()
+    app.events.CreateObject("EvtShc", "Fault 1")
+    with pytest.raises(bs.StudyError, match="Other events"):
+        run(app, cfg_for(tmp_path))
+
+
+def test_duplicate_line_name_needs_parent(tmp_path):
+    app = FakeApp(extra_line=True)
+    with pytest.raises(bs.StudyError, match="parent"):
+        run(app, cfg_for(tmp_path))
+    run(app, cfg_for(tmp_path, line={"line": {"code": "DIM-LLS-W", "name": "Line 1", "parent": "Grid"}}))
+
+
+def test_terminal_override(tmp_path):
+    app = FakeApp()
+    bay = app.term("BAY_T")
+    app.network.append(bay)
+    app.cb_a._attrs["bus2"] = FakeObj("c9", "StaCubic", bay, cterm=bay, obj_id=app.cb_a)
+    with pytest.raises(bs.StudyError, match="advanced.terminals.LINE_A"):
+        run(app, cfg_for(tmp_path))
+    raw = raw_config(tmp_path, advanced={"terminals": {"LINE_A": "LINEA_T", "BUS_A": "BUSA_T"}})
+    run(app, bs.parse_config(raw))
+
+
+def test_config_state_checks(tmp_path):
+    app = FakeApp()
+    ok = cfg_for(tmp_path, line={"checks": {"open": ["CB_X.ElmCoup"], "out_of_service": ["Load X.ElmLod"],
+                                            "in_service": ["BUSB_T.ElmTerm"]}})
+    bs.check(app, ok, log())
+    bad = cfg_for(tmp_path, line={"checks": {"closed": ["CB_X.ElmCoup"], "in_service": ["Load X.ElmLod"]}})
+    app = FakeApp()
+    with pytest.raises(bs.StudyError, match="2 network state check"):
+        run(app, bad)
+    assert app.calls == [] and app.case.GetContents("*.ElmRes") == []
+    assert not bad.element_folder.exists()
+
+
+def test_line_out_of_service_fails(tmp_path):
+    app = FakeApp()
+    app.line._attrs["outserv"] = 1
+    with pytest.raises(bs.StudyError, match="Line 1 is out of service"):
+        bs.check(app, cfg_for(tmp_path), log())
+
+
+def test_unknown_check_object(tmp_path):
+    with pytest.raises(bs.StudyError, match="not found"):
+        bs.check(FakeApp(), cfg_for(tmp_path, line={"checks": {"open": ["NOPE.ElmCoup"]}}), log())
+
+
+def test_busbar_b_live_connection_warns(tmp_path):
+    app = FakeApp()
+    app.cb_x._attrs["on_off"] = 1
+    lg = log()
+    bs.check(app, cfg_for(tmp_path), lg)
+    assert any("CB_X.ElmCoup" in l and "WARN" in l for l in lg.lines)
+
+
+# ================================================================ transformer study
+
+def test_trf_full_sweep(tmp_path):
+    app = FakeApp("trf")
+    cfg = cfg_for(tmp_path, "transformer")
+    folder = run(app, cfg)
+    evts = app.events.GetContents("*.EvtSwitch")
+    assert len(evts) == 21 and all(e.GetAttribute("p_target") is app.cb for e in evts)
+    assert app.cb.GetAttribute("on_off") == 0
+    res = app.case.GetContents("*.ElmRes")[0]
+    assert len(res.vars) == 2 * (12 + 3)               # HV, MV: 12 voltages + 3 currents each
+    assert ("m:i:bushv:A" in [v for _, v in res.vars]) and ("m:i:busmv:C" in [v for _, v in res.vars])
+    p = "MAG_TRF_LLS-TR413_r01"
+    rows = rows_of(folder / f"{p}_peaks.csv")
+    assert len(rows) == 21 and float(rows[10]["max_I_kA"]) > float(rows[0]["max_I_kA"])
+    assert rows[10]["max_I_location"].startswith("HV")
+    meta = json.loads((folder / f"{p}_run.json").read_text())
+    assert meta["residual_flux"]["after"] == {"enable": 1, "A": 0.7, "B": -0.35, "C": -0.35}
+    assert meta["taps"][0]["choice"] == 21
+    assert meta["stray_capacitance"]["consider_capacitances"] == 1
+    assert len(list((folder / "plots").glob("*.png"))) == 21
+
+
+def test_trf_flux_target_on_others_off(tmp_path):
+    app = FakeApp("trf")
+    lg = log()
+    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    t = app.trf
+    assert t.GetAttribute("iResFlux") == 1
+    assert (t.GetAttribute("PsiresA"), t.GetAttribute("PsiresB"), t.GetAttribute("cPsiresC")) == (0.70, -0.35, -0.35)
+    assert app.other_trf.GetAttribute("iResFlux") == 0
+    assert any("switched OFF on 1 other" in l for l in lg.lines)
+
+
+@pytest.mark.parametrize("du, expected", [(1.25, 21), (-1.25, 1)])
+def test_trf_tap_lowest_mv_voltage(tmp_path, du, expected):
+    app = FakeApp("trf", du=du)
+    bs.check(app, cfg_for(tmp_path, "transformer"), log())
+    assert app.trf.GetAttribute("n3tap_h") == expected
+    assert app.cb.GetAttribute("on_off") == 0            # breaker re-opened after load flows
+    assert app.ldf.GetAttribute("iopt_at") == 0          # automatic tap adjustment off
+    assert app.calls.count("ComLdf") == 2
+
+
+def test_trf_tap_type_data_used_when_loadflow_fails(tmp_path):
+    app = FakeApp("trf")
+    app.fail_ldf = 1
+    lg = log()
+    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    assert app.trf.GetAttribute("n3tap_h") == 21
+    assert any("load flow test failed" in l for l in lg.lines)
+
+
+def test_trf_tap_disagreement_stops(tmp_path):
+    app = FakeApp("trf")
+    app.invert_ldf = True
+    with pytest.raises(bs.StudyError, match="type data says"):
+        bs.check(app, cfg_for(tmp_path, "transformer"), log())
+    assert app.trf.GetAttribute("n3tap_h") == 11        # left where it was
+
+
+def test_trf_tap_attributes_unknown_stops(tmp_path):
+    app = FakeApp("trf")
+    del app.trf._attrs["n3tap_h"], app.trf._attrs["n3tap_m"], app.trf._attrs["n3tap_l"]
+    with pytest.raises(bs.StudyError, match="Tap position attributes"):
+        bs.check(app, cfg_for(tmp_path, "transformer"), log())
+
+
+def test_trf_capacitance_off_warns(tmp_path):
+    app = FakeApp("trf")
+    app.trf._attrs["i_cap"] = 0
+    lg = log()
+    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    assert any("Consider Capacitances' is OFF" in l for l in lg.lines)
+    assert any("Cg_h 0.005" in l for l in lg.lines)
+
+
+def test_trf_mv_connection_warns(tmp_path):
+    app = FakeApp("trf")
+    app.cb_mv._attrs["on_off"] = 1
+    lg = log()
+    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    assert any("MV terminal should have nothing connected" in l for l in lg.lines)
+
+
+def test_trf_breaker_not_on_hv_terminal(tmp_path):
+    app = FakeApp("trf")
+    other = app.term("OTHER_T")
+    app.cb._attrs["bus2"] = FakeObj("c99", "StaCubic", other, cterm=other, obj_id=app.cb)
+    with pytest.raises(bs.StudyError, match="not the transformer HV terminal"):
+        bs.check(app, cfg_for(tmp_path, "transformer"), log())
+
+
+# ================================================================ entry point
+
+def test_main_reports_errors_without_traceback(tmp_path, monkeypatch):
+    app = FakeApp()
+    monkeypatch.setattr(bs, "config_path", lambda a: tmp_path / "missing.yaml")
+    assert bs.main(app) == 1
+    assert any(level == "error" and "not found" in m for level, m in app.messages)
+
+
+def test_transient_shape_sanity():
+    assert transient_amp(10) == pytest.approx(0.7)
+    assert math.isclose(bs.pu_peak_base_kv(380, "Vll"), 380 * math.sqrt(2))
