@@ -86,6 +86,7 @@ def test_real_settings_are_the_agreed_ones():
 
 @pytest.mark.parametrize("kw, msg", [
     (dict(study_code="MAG 2"), "may only contain"),
+    (dict(line={"line": {"code": "VVL TR421", "name": "L"}}), "e.g. 'VVL-TR421'"),
     (dict(run="cable"), "'run' must be"),
     (dict(line={"mode": "go"}), "mode"),
     (dict(line={"line": {"code": "X" * 30, "name": "L"}}), "too long"),
@@ -351,8 +352,9 @@ def test_foreign_event_blocks_run(tmp_path):
 
 def test_duplicate_line_name_needs_parent(tmp_path):
     app = FakeApp(extra_line=True)
-    with pytest.raises(bs.StudyError, match="parent"):
+    with pytest.raises(bs.StudyError, match='parent: "Grid"') as exc:
         run(app, cfg_for(tmp_path))
+    assert "under line in the YAML" in str(exc.value)
     run(app, cfg_for(tmp_path, line={"line": {"code": "DIM-LLS-W", "name": "Line 1", "parent": "Grid"}}))
 
 
@@ -513,3 +515,4 @@ def test_trf_capacitance_switch_missing_warns(tmp_path):
     lg = log()
     bs.check(app, cfg_for(tmp_path, "transformer"), lg)
     assert any("no 'iopt_hf' attribute" in l for l in lg.lines)
+

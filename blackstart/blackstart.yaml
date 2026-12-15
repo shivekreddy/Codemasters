@@ -25,13 +25,16 @@ line_energisation:
   study_case: "Line energisation case"   # <-- EDIT  must be the ACTIVE study case
 
   line:
-    code: DIM-LLS-W                 # <-- EDIT  short code used in file and object names
+    code: DIM-LLS-W                 # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
     name: "DIM-LLS380 W"            # <-- EDIT  ElmLne name exactly as in PowerFactory
+    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   breaker_a:                        # source side, swept 0-20 ms (ElmCoup)
     name: "LLSW_VS"                 # <-- EDIT
+    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
   breaker_b:                        # far end, closed from the start (ElmCoup)
     name: "DIMW_VS"                 # <-- EDIT
+    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
     in_service: []                  #   e.g. ["FL4 - ENGIE.ElmSym"]
@@ -54,11 +57,13 @@ trf_energisation:
   study_case: "Transformer energisation case"   # <-- EDIT  must be the ACTIVE study case
 
   transformer:
-    code: LLS-TR413                 # <-- EDIT  short code used in file and object names
+    code: LLS-TR413                 # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
     name: "LLS TR413"               # <-- EDIT  ElmTr3 / ElmTr2 name exactly as in PowerFactory
+    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   breaker:                          # closes to energise the transformer (ElmCoup)
     name: "TR413_VS380"             # <-- EDIT
+    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
 
   checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
     in_service: []

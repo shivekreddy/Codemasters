@@ -267,7 +267,10 @@ def parse_config(raw: dict, study_override: str = "") -> Config:
 def validate_config(cfg: Config) -> None:
     for label, value in (("study_code", cfg.study_code), ("code", cfg.code)):
         if not NAME_OK.match(value):
-            raise StudyError(f"Config: {label} '{value}' may only contain A-Z, 0-9, '_' and '-'.")
+            hint = re.sub(r"[^A-Za-z0-9_-]+", "-", value).strip("-")
+            raise StudyError(f"Config: {label} '{value}' may only contain A-Z, 0-9, '_' and '-' "
+                             f"(it is used in file names), e.g. '{hint}'. The 'name' field is the "
+                             f"one that must match PowerFactory and may contain spaces.")
     if cfg.mode not in ("check", "run", "extract", "plots"):
         raise StudyError(f"Config: mode '{cfg.mode}' must be check, run, extract or plots.")
     if not cfg.study_case:
@@ -789,8 +792,9 @@ def find_unique(app, ref: ObjRef, pf_class: str, label: str):
         where = f" in '{ref.parent}'" if ref.parent else ""
         raise StudyError(f"{label}: no {pf_class} named '{ref.name}'{where} in the active network.")
     if len(found) > 1:
-        raise StudyError(f"{label}: {len(found)} objects named '{ref.name}'. Add 'parent' in the "
-                         f"config. Found: " + "; ".join(o.GetFullName() for o in found))
+        options = "; ".join(f"parent: \"{_parent_name(o)}\"  ->  {o.GetFullName()}" for o in found)
+        raise StudyError(f"{label}: {len(found)} objects named '{ref.name}'. Add one of these "
+                         f"'parent' lines under {label} in the YAML: {options}")
     return found[0]
 
 
