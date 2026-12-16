@@ -228,6 +228,24 @@ def code_from_name(name: str) -> str:
     return re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9_-]+", "-", name)).strip("-_")
 
 
+RUN_CHOICES = ("line", "transformer", "both")
+MODES = ("create", "run", "extract", "plots")
+
+
+def studies_to_run(raw: dict, study_override: str = "") -> list[str]:
+    if not isinstance(raw, dict):
+        raise StudyError("Config file is empty or not a mapping.")
+    run = (study_override or str(raw.get("run") or "")).strip().lower()
+    if run not in RUN_CHOICES:
+        raise StudyError(f"Config: 'run' must be line, transformer or both, got '{run}'.")
+    return ["line", "transformer"] if run == "both" else [run]
+
+
+def parse_all(raw: dict, study_override: str = "") -> list[Config]:
+    """One Config per study to run (run: both gives line then transformer). All validated up front."""
+    return [parse_config(raw, s) for s in studies_to_run(raw, study_override)]
+
+
 def parse_config(raw: dict, study_override: str = "") -> Config:
     if not isinstance(raw, dict):
         raise StudyError("Config file is empty or not a mapping.")
@@ -261,7 +279,7 @@ def parse_config(raw: dict, study_override: str = "") -> Config:
         study=study,
         study_code=str(adv.get("study_code") or DEFAULT_STUDY_CODE).strip(),
         output_root=Path(str(raw["output_root"])),
-        mode=str(raw.get("mode") or "check").strip().lower(),
+        mode={"check": "create"}.get(m := str(raw.get("mode") or "create").strip().lower(), m),
         study_case=str(sec["study_case"]).strip(),
         code=code_from_name(element.name),
         element=element,
@@ -282,8 +300,8 @@ def validate_config(cfg: Config) -> None:
                          f"A-Z, 0-9, '_' and '-' (it is used in file names).")
     if not cfg.code:
         raise StudyError(f"Config: name '{cfg.element.name}' has no letters or digits.")
-    if cfg.mode not in ("check", "run", "extract", "plots"):
-        raise StudyError(f"Config: mode '{cfg.mode}' must be check, run, extract or plots.")
+    if cfg.mode not in MODES:
+        raise StudyError(f"Config: mode '{cfg.mode}' must be create, run, extract or plots.")
     if not cfg.study_case:
         raise StudyError("Config: study_case is empty. Give the name of the study case to run in.")
     bad = set(cfg.checks) - set(STATE_KEYS)
@@ -310,7 +328,7 @@ def validate_config(cfg: Config) -> None:
                          f"characters, e.g. '{longest}'). Shorten study_code or code.")
 
 
-def load_config(path: Path, study_override: str = "") -> Config:
+def load_config(path: Path, study_override: str = "") -> list[Config]:
     try:
         import yaml
     except ImportError as exc:
@@ -318,7 +336,7 @@ def load_config(path: Path, study_override: str = "") -> Config:
     if not path.is_file():
         raise StudyError(f"Config file not found: {path}")
     with open(path, "r", encoding="utf-8") as fh:
-        return parse_config(yaml.safe_load(fh), study_override)
+        return parse_all(yaml.safe_load(fh), study_override)
 
 
 # =============================================================================
@@ -330,6 +348,7 @@ class Log:
         self.app = app
         self.lines: list[str] = []
         self.file: Path | None = None
+        self.mark = 0                      # first line of the current study (run: both)
 
     def _emit(self, level: str, msg: str) -> None:
         line = f"{_dt.datetime.now():%H:%M:%S} {level:<5} {msg}"
@@ -352,9 +371,14 @@ class Log:
     def error(self, msg: str) -> None: self._emit("ERROR", msg)
 
     def attach_file(self, path: Path) -> None:
+        lines = self.lines[:2] + self.lines[max(self.mark, 2):]   # header + this study only
         with open(path, "x", encoding="utf-8") as fh:
-            fh.write("\n".join(self.lines) + ("\n" if self.lines else ""))
+            fh.write("\n".join(lines) + ("\n" if lines else ""))
         self.file = path
+
+    def detach_file(self) -> None:
+        self.file = None
+        self.mark = len(self.lines)
 
     def table(self, title: str, rows: list[dict]) -> None:
         self.info(title)
@@ -1122,6 +1146,55 @@ def create_result(app, name: str, channels: list[Channel]):
     return res
 
 
+def result_is_empty(res) -> bool:
+    """True only if the result file certainly holds no simulated data."""
+    try:
+        if res.Load():
+            return False
+        try:
+            return n_rows(res) == 0
+        finally:
+            res.Release()
+    except Exception:
+        return False
+
+
+def prepared_revision(cfg: Config, case) -> int | None:
+    """The revision made by mode create and not run yet: newest in PowerFactory, no output folder."""
+    in_pf = revisions_in_pf([r.loc_name for r in case.GetContents("*.ElmRes")], cfg)
+    on_disk = revisions_on_disk(cfg.element_folder)
+    if not in_pf:
+        return None
+    rev = max(in_pf)
+    if rev in on_disk or rev < max(on_disk, default=0):
+        return None
+    for ms in CLOSING_INSTANTS_MS:
+        for res in case.GetContents(f"{cfg.result_name(ms, rev)}.ElmRes"):
+            if not result_is_empty(res):
+                return None
+    return rev
+
+
+def ensure_results(app, cfg: Config, setup, revision: int, log: Log) -> dict:
+    """The 21 result files of this revision, each with every recorded variable. Existing ones are
+    reused only if empty (made by mode create); a file with data is never touched."""
+    case = app.GetActiveStudyCase()
+    results, made = {}, 0
+    for ms in CLOSING_INSTANTS_MS:
+        name = cfg.result_name(ms, revision)
+        existing = case.GetContents(f"{name}.ElmRes")
+        if existing:
+            if not result_is_empty(existing[0]):
+                raise StudyError(f"Result file {name} already holds results; refusing to overwrite.")
+            results[ms] = existing[0]
+        else:
+            results[ms] = create_result(app, name, setup.channels)
+            made += 1
+    log.info(f"Result files r{revision:02d}: {made} created, {21 - made} already prepared "
+             f"({len(setup.channels)} variables each).")
+    return results
+
+
 def run_one(app, res, log: Log, t_stop: float = T_STOP_S) -> None:
     inc = app.GetFromStudyCase("ComInc")
     sim = app.GetFromStudyCase("ComSim")
@@ -1239,14 +1312,26 @@ class Setup:
     record: dict = field(default_factory=dict)    # objects, checks, flux, tap ... for run.json
 
 
-def check_study_case(app, cfg: Config, log: Log):
+def activate_study_case(app, cfg: Config, log: Log):
+    """Activate the study case named in the YAML (it must exist; the script never creates one)."""
     case = app.GetActiveStudyCase()
-    if case is None:
-        raise StudyError(f"No active study case. Activate '{cfg.study_case}' first.")
-    if case.loc_name != cfg.study_case:
-        raise StudyError(f"Active study case is '{case.loc_name}', the config says "
-                         f"'{cfg.study_case}'. Activate the right case or fix study_case.")
-    log.info(f"Study case: {case.GetFullName()}")
+    if case is None or case.loc_name != cfg.study_case:
+        folder = app.GetProjectFolder("study")
+        found = folder.GetContents(f"{cfg.study_case}.IntCase", 1) if folder is not None else []
+        if not found:
+            raise StudyError(f"Study case '{cfg.study_case}' not found in the project. Create it "
+                             f"(e.g. a copy of your base case) or fix {cfg.study}.study_case in the YAML.")
+        if len(found) > 1:
+            raise StudyError(f"{len(found)} study cases named '{cfg.study_case}': "
+                             + "; ".join(c.GetFullName() for c in found) + ". Rename one.")
+        if found[0].Activate():
+            raise StudyError(f"PowerFactory could not activate study case '{cfg.study_case}'.")
+        case = app.GetActiveStudyCase()
+        if case is None or case.loc_name != cfg.study_case:
+            raise StudyError(f"Study case '{cfg.study_case}' did not become active.")
+        log.info(f"Activated study case: {case.GetFullName()}")
+    else:
+        log.info(f"Study case: {case.GetFullName()}")
     return case
 
 
@@ -1606,7 +1691,7 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
 
 
 def prepare(app, cfg: Config, log: Log) -> Setup:
-    check_study_case(app, cfg, log)
+    activate_study_case(app, cfg, log)
     setup = (setup_line if cfg.study == "line" else setup_transformer)(app, cfg, log)
     setup.record["emt_settings"] = ensure_emt_settings(app, log)
     setup.events = ensure_events(app, cfg, setup.switched, log)
@@ -1660,7 +1745,8 @@ def sweep(app, cfg: Config, log: Log, extract_only: bool = False) -> Path:
             raise StudyError(f"Revision r{revision:02d} incomplete, missing: {', '.join(missing)}")
         folder = make_run_folder(cfg, revision, suffix="_extract")
     else:
-        revision = next_revision(cfg, [r.loc_name for r in case.GetContents("*.ElmRes")])
+        revision = prepared_revision(cfg, case) or next_revision(cfg, [r.loc_name for r in case.GetContents("*.ElmRes")])
+        results = ensure_results(app, cfg, setup, revision, log)
         folder = make_run_folder(cfg, revision)
 
     paths = RunPaths(folder, f"{cfg.base_tag}_r{revision:02d}")
@@ -1687,7 +1773,7 @@ def sweep(app, cfg: Config, log: Log, extract_only: bool = False) -> Path:
                 log.info(f"[{i:2d}/21] {ms:2d} ms  extracting {res_name}")
             else:
                 log.info(f"[{i:2d}/21] {ms:2d} ms  simulating {evt_name} -> {res_name}")
-                res = create_result(app, res_name, setup.channels)
+                res = results[ms]
                 activate_only(setup.events, ms)
                 run_one(app, res, log)
             sim_s = time.perf_counter() - t0
@@ -1758,28 +1844,20 @@ def report(rows: list[dict], log: Log) -> None:
     log.info("=" * 68)
 
 
-def check(app, cfg: Config, log: Log) -> None:
+def create(app, cfg: Config, log: Log) -> int:
+    """Set everything up for a run, without simulating anything."""
     setup = prepare(app, cfg, log)
     case = app.GetActiveStudyCase()
-    name = f"{cfg.base_tag}_CHECK"
-    for old in case.GetContents(f"{name}.ElmRes"):
-        old.Delete()
-    res = create_result(app, name, setup.channels)
-    activate_only(setup.events, None)
-    sim = app.GetFromStudyCase("ComSim")
-    try:
-        run_one(app, res, log, t_stop=T_START_S + 20 * STEP_S)
-        res.Load()
-        try:
-            find_columns(res, setup.channels)
-        finally:
-            res.Release()
-        log.info(f"All {len(setup.channels)} result variables found.")
-    finally:
-        _set(sim, "tstop", T_STOP_S)
-        res.Delete()
-        activate_only(setup.events, 0)
-    log.info("Check passed. Set mode: run to start the sweep. Save the project (Ctrl+S) first.")
+    revision = prepared_revision(cfg, case) or next_revision(cfg, [r.loc_name for r in case.GetContents("*.ElmRes")])
+    ensure_results(app, cfg, setup, revision, log)
+    activate_only(setup.events, 0)
+    log.info("Recording:")
+    for r in setup.roles:
+        log.info(f"  {ROLE_LABELS[r]}: {sum(1 for c in setup.channels if c.role == r)} variables")
+    log.info(f"Ready in '{case.loc_name}': 21 switch events {cfg.event_name(0)}..T20 and 21 result "
+             f"files {cfg.result_name(0, revision)}..T20_r{revision:02d}. Nothing was simulated.")
+    log.info("Save the project (Ctrl+S), then set mode: run.")
+    return revision
 
 
 def replot(cfg: Config, log: Log) -> Path:
@@ -1851,20 +1929,35 @@ def main(app=None) -> int:
     try:
         path = config_path(app)
         log.info(f"Config: {path}")
-        cfg = load_config(path, _input_string(app, "study"))
-        log.info(f"Study: {cfg.study}   mode: {cfg.mode}")
-        if cfg.mode == "check":
-            check(app, cfg, log)
-        elif cfg.mode == "run":
-            sweep(app, cfg, log)
-        elif cfg.mode == "extract":
-            sweep(app, cfg, log, extract_only=True)
-        else:
-            replot(cfg, log)
-        return 0
+        cfgs = load_config(path, _input_string(app, "study"))
     except StudyError as exc:
         log.error(str(exc))
         return 1
+    failed = []
+    for cfg in cfgs:
+        log.detach_file()
+        log.info("=" * 68)
+        log.info(f"Study: {cfg.study}   mode: {cfg.mode}   study case: {cfg.study_case}")
+        try:
+            if cfg.mode == "create":
+                create(app, cfg, log)
+            elif cfg.mode == "run":
+                sweep(app, cfg, log)
+            elif cfg.mode == "extract":
+                sweep(app, cfg, log, extract_only=True)
+            else:
+                replot(cfg, log)
+        except StudyError as exc:
+            log.error(f"{cfg.study}: {exc}")
+            failed.append(cfg.study)
+            if len(cfgs) > 1:
+                log.warn(f"{cfg.study} stopped; carrying on with the next study.")
+        finally:
+            log.detach_file()
+    if len(cfgs) > 1:
+        log.info("=" * 68)
+        log.info("Finished: " + ", ".join(f"{c.study} {'FAILED' if c.study in failed else 'OK'}" for c in cfgs))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

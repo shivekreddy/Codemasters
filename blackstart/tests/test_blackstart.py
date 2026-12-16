@@ -95,6 +95,7 @@ def test_real_settings_are_the_agreed_ones():
 @pytest.mark.parametrize("kw, msg", [
     (dict(advanced={"study_code": "MAG 2"}), "may only contain"),
     (dict(run="cable"), "'run' must be"),
+    (dict(mode="check2"), "mode 'check2' must be create"),
     (dict(line={"mode": "go"}), "mode"),
     (dict(line={"name": "X" * 40}), "too long"),
     (dict(line={"checks": {"open": ["CB_X"]}}), "Name.Class"),
@@ -124,8 +125,9 @@ def test_only_selected_study_is_validated(tmp_path):
 def test_yaml_template_parses_for_both_studies():
     import yaml
     raw = yaml.safe_load((ROOT / "blackstart.yaml").read_text(encoding="utf-8"))
-    line = bs.parse_config(raw)
-    assert line.study == "line" and line.mode == "check" and line.study_code == "MAG"
+    line, trf_ = bs.parse_all(raw)
+    assert (line.study, trf_.study) == ("line", "transformer")
+    assert line.study == "line" and line.mode == "create" and line.study_code == "MAG"
     assert line.element.name == "VVL-EOS380 P" and line.code == "VVL-EOS380-P"
     assert line.breakers["breaker"].name == "RA6_VSA"
     assert line.terminals["LINE_B"].name == "Terminal(27)"
@@ -316,19 +318,53 @@ def test_extract_and_plots_modes(tmp_path):
     assert len(list(out.glob("*.png"))) == 23
 
 
-def test_line_check_mode_leaves_no_results(tmp_path):
+def test_create_mode_sets_up_without_simulating(tmp_path):
     app = FakeApp()
-    bs.check(app, cfg_for(tmp_path), log())
-    assert app.case.GetContents("*.ElmRes") == []
-    assert len(app.events.GetContents("*.EvtSwitch")) == 21
-    assert app.sim.GetAttribute("tstop") == pytest.approx(bs.T_STOP_S)
+    cfg = cfg_for(tmp_path, line={"mode": "create"})
+    assert bs.create(app, cfg, log()) == 1
+    assert app.calls == []                                     # no ComInc, no ComSim
+    res = app.case.GetContents("*.ElmRes")
+    assert [r.loc_name for r in res] == [cfg.result_name(ms, 1) for ms in range(21)]
+    assert all(len(r.vars) == 2 * 4 * 3 and r.time == [] for r in res)
+    evts = app.events.GetContents("*.EvtSwitch")
+    assert len(evts) == 21 and [e.loc_name for e in evts if not e.GetAttribute("outserv")] == [cfg.event_name(0)]
+    assert app.inc.GetAttribute("iopt_sim") == "ins" and app.sim.GetAttribute("tstop") == pytest.approx(bs.T_STOP_S)
     assert app.cb_a.GetAttribute("on_off") == 0
+    assert not cfg.element_folder.exists()                     # nothing written to disk
 
 
-def test_wrong_study_case_stops(tmp_path):
+def test_create_twice_reuses_the_prepared_files(tmp_path):
     app = FakeApp()
-    with pytest.raises(bs.StudyError, match="Active study case"):
-        bs.check(app, cfg_for(tmp_path, line={"study_case": "Other case"}), log())
+    cfg = cfg_for(tmp_path)
+    assert bs.create(app, cfg, log()) == 1 and bs.create(app, cfg, log()) == 1
+    assert len(app.case.GetContents("*.ElmRes")) == 21 and len(app.events.GetContents("*.EvtSwitch")) == 21
+
+
+def test_run_uses_the_prepared_files_then_a_new_revision(tmp_path):
+    app = FakeApp()
+    cfg = cfg_for(tmp_path)
+    bs.create(app, cfg, log())
+    prepared = app.case.GetContents("*.ElmRes")
+    f1 = run(app, cfg)
+    assert f1.name.startswith("r01_") and app.case.GetContents("*.ElmRes") == prepared
+    assert all(r.time for r in prepared)                       # the prepared files now hold the results
+    assert bs.create(app, cfg, log()) == 2                     # r01 has data: never reused
+    f2 = run(app, cfg)
+    assert f2.name.startswith("r02_") and len(app.case.GetContents("*.ElmRes")) == 42
+
+
+def test_run_activates_the_study_case_by_name(tmp_path):
+    app = FakeApp()
+    app.case = app.cases["Base Case"]
+    bs.create(app, cfg_for(tmp_path), log())
+    assert app.activations == ["Line energisation case"]
+    assert app.cases["Base Case"].GetContents("*.ElmRes") == []
+
+
+def test_missing_study_case_stops(tmp_path):
+    app = FakeApp()
+    with pytest.raises(bs.StudyError, match="'Other case' not found"):
+        bs.create(app, cfg_for(tmp_path, line={"study_case": "Other case"}), log())
 
 
 def test_missing_variable_is_reported(tmp_path):
@@ -377,7 +413,7 @@ def test_duplicate_breaker_name_resolved_by_connection(tmp_path):
     app.connect(twin, "bus1", app.term("T220_1")); app.connect(twin, "bus2", app.term("T220_2"))
     app.network.append(twin)
     lg = log()
-    bs.check(app, cfg_for(tmp_path), lg)
+    bs.create(app, cfg_for(tmp_path), lg)
     assert any("Breaker (swept)" in l and "Grid.ElmNet\\CB_A" in l for l in lg.lines)
     assert twin.GetAttribute("on_off") == 1                       # the other one is untouched
 
@@ -394,19 +430,19 @@ def test_terminal_override(tmp_path):
 
 def test_receiving_terminal_must_be_the_far_line_end(tmp_path):
     with pytest.raises(bs.StudyError, match="SENDING end"):
-        bs.check(FakeApp(), cfg_for(tmp_path, line={"receiving_terminal": "LINEA_T"}), log())
+        bs.create(FakeApp(), cfg_for(tmp_path, line={"receiving_terminal": "LINEA_T"}), log())
     with pytest.raises(bs.StudyError, match="receiving end is 'LINEB_T'"):
-        bs.check(FakeApp(), cfg_for(tmp_path, line={"receiving_terminal": "NB1_T"}), log())
+        bs.create(FakeApp(), cfg_for(tmp_path, line={"receiving_terminal": "NB1_T"}), log())
 
 
 def test_receiving_end_closed_onto_busbar_warns(tmp_path):
     app = FakeApp()
     lg = log()
-    bs.check(app, cfg_for(tmp_path), lg)
+    bs.create(app, cfg_for(tmp_path), lg)
     assert any("open-ended" in l for l in lg.lines)
     app.cb_b._attrs["on_off"] = 1
     lg = log()
-    bs.check(app, cfg_for(tmp_path), lg)
+    bs.create(app, cfg_for(tmp_path), lg)
     assert any("not open-ended" in l and "busbar BUSB_T" in l for l in lg.lines)
     assert app.cb_b.GetAttribute("on_off") == 1                   # the script never touches breaker B
 
@@ -415,11 +451,11 @@ def test_busbar_found_through_selector_disconnectors(tmp_path):
     app = FakeApp()
     app.sra._attrs["on_off"], app.srb._attrs["on_off"] = 0, 1   # bay now on busbar 2
     lg = log()
-    bs.check(app, cfg_for(tmp_path), lg)
+    bs.create(app, cfg_for(tmp_path), lg)
     assert any("BUS_A" in l and "BB2_T" in l for l in lg.lines)
     app.sra._attrs["on_off"] = 1                                # both: coupled, warn and take the first
     lg = log()
-    bs.check(app, cfg_for(tmp_path), lg)
+    bs.create(app, cfg_for(tmp_path), lg)
     assert any("several busbars" in l for l in lg.lines)
 
 
@@ -435,14 +471,14 @@ def test_breaker_not_on_the_line_stops(tmp_path):
     app = FakeApp()
     app.network.append(app.branch("CB_Y", "ElmCoup", app.term("Y1_T"), app.term("Y2_T"), on_off=0))
     with pytest.raises(bs.StudyError, match="does not lead to line"):
-        bs.check(app, cfg_for(tmp_path, line={"breaker": "CB_Y"}), log())
+        bs.create(app, cfg_for(tmp_path, line={"breaker": "CB_Y"}), log())
 
 
 def test_config_state_checks(tmp_path):
     app = FakeApp()
     ok = cfg_for(tmp_path, line={"checks": {"open": ["CB_X.ElmCoup"], "out_of_service": ["Load X.ElmLod"],
                                             "in_service": ["BUSB_T.ElmTerm"]}})
-    bs.check(app, ok, log())
+    bs.create(app, ok, log())
     bad = cfg_for(tmp_path, line={"checks": {"closed": ["CB_X.ElmCoup"], "in_service": ["Load X.ElmLod"]}})
     app = FakeApp()
     with pytest.raises(bs.StudyError, match="2 network state check"):
@@ -455,12 +491,12 @@ def test_line_out_of_service_fails(tmp_path):
     app = FakeApp()
     app.line._attrs["outserv"] = 1
     with pytest.raises(bs.StudyError, match="Line 1 is out of service"):
-        bs.check(app, cfg_for(tmp_path), log())
+        bs.create(app, cfg_for(tmp_path), log())
 
 
 def test_unknown_check_object(tmp_path):
     with pytest.raises(bs.StudyError, match="not found"):
-        bs.check(FakeApp(), cfg_for(tmp_path, line={"checks": {"open": ["NOPE.ElmCoup"]}}), log())
+        bs.create(FakeApp(), cfg_for(tmp_path, line={"checks": {"open": ["NOPE.ElmCoup"]}}), log())
 
 
 # ================================================================ transformer study
@@ -489,7 +525,7 @@ def test_trf_full_sweep(tmp_path):
 def test_trf_flux_target_on_others_off(tmp_path):
     app = FakeApp("trf")
     lg = log()
-    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     t = app.trf
     assert t.GetAttribute("iResFlux") == 1
     assert (t.GetAttribute("PsiresA"), t.GetAttribute("PsiresB"), t.GetAttribute("cPsiresC")) == (0.70, -0.35, -0.35)
@@ -500,7 +536,7 @@ def test_trf_flux_target_on_others_off(tmp_path):
 @pytest.mark.parametrize("du, expected", [(1.25, 21), (-1.25, 1)])
 def test_trf_tap_lowest_mv_voltage(tmp_path, du, expected):
     app = FakeApp("trf", du=du)
-    bs.check(app, cfg_for(tmp_path, "transformer"), log())
+    bs.create(app, cfg_for(tmp_path, "transformer"), log())
     assert app.trf.GetAttribute("n3tap_h") == expected
     assert app.cb.GetAttribute("on_off") == 0            # breaker re-opened after load flows
     assert app.ldf.GetAttribute("iopt_at") == 0          # automatic tap adjustment off
@@ -511,7 +547,7 @@ def test_trf_tap_type_data_used_when_loadflow_fails(tmp_path):
     app = FakeApp("trf")
     app.fail_ldf = 1
     lg = log()
-    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     assert app.trf.GetAttribute("n3tap_h") == 21
     assert any("load flow test failed" in l for l in lg.lines)
 
@@ -520,7 +556,7 @@ def test_trf_tap_disagreement_stops(tmp_path):
     app = FakeApp("trf")
     app.invert_ldf = True
     with pytest.raises(bs.StudyError, match="type data says"):
-        bs.check(app, cfg_for(tmp_path, "transformer"), log())
+        bs.create(app, cfg_for(tmp_path, "transformer"), log())
     assert app.trf.GetAttribute("n3tap_h") == 11        # left where it was
 
 
@@ -528,14 +564,14 @@ def test_trf_tap_attributes_unknown_stops(tmp_path):
     app = FakeApp("trf")
     del app.trf._attrs["n3tap_h"], app.trf._attrs["n3tap_m"], app.trf._attrs["n3tap_l"]
     with pytest.raises(bs.StudyError, match="Tap position attributes"):
-        bs.check(app, cfg_for(tmp_path, "transformer"), log())
+        bs.create(app, cfg_for(tmp_path, "transformer"), log())
 
 
 def test_trf_capacitance_off_warns(tmp_path):
     app = FakeApp("trf")
     app.trf._attrs["iopt_hf"] = 0
     lg = log()
-    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     assert any("Consider Capacitances' is OFF" in l for l in lg.lines)
     assert any("Cg_h 0.005" in l for l in lg.lines)
 
@@ -544,7 +580,7 @@ def test_trf_mv_connection_warns(tmp_path):
     app = FakeApp("trf")
     app.cb_mv._attrs["on_off"] = 1
     lg = log()
-    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     assert any("MV terminal should have nothing connected" in l for l in lg.lines)
 
 
@@ -553,7 +589,7 @@ def test_trf_breaker_not_leading_to_hv_terminal(tmp_path):
     other = app.term("OTHER_T")
     app.cb._attrs["bus2"] = FakeObj("c99", "StaCubic", other, cterm=other, obj_id=app.cb)
     with pytest.raises(bs.StudyError, match="does not lead to the transformer HV terminal"):
-        bs.check(app, cfg_for(tmp_path, "transformer"), log())
+        bs.create(app, cfg_for(tmp_path, "transformer"), log())
 
 
 def test_trf_bay_disconnector_open_stops(tmp_path):
@@ -566,12 +602,48 @@ def test_trf_bay_disconnector_open_stops(tmp_path):
 
 def test_trf_bay_disconnector_not_reported_as_connection(tmp_path):
     lg = log()
-    bs.check(FakeApp("trf"), cfg_for(tmp_path, "transformer"), lg)
+    bs.create(FakeApp("trf"), cfg_for(tmp_path, "transformer"), lg)
     assert any("TR413_ST" in l and "HV terminal" in l for l in lg.lines)
     assert not any("HV terminal" in l and "WARN" in l for l in lg.lines)
 
 
 # ================================================================ entry point
+
+def write_yaml(tmp_path, raw):
+    import yaml
+    path = tmp_path / "blackstart.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return path
+
+
+def test_main_both_studies_create_then_run(tmp_path, monkeypatch):
+    app = FakeApp("both")
+    raw = raw_config(tmp_path, run="both", mode="create")
+    monkeypatch.setattr(bs, "config_path", lambda a: write_yaml(tmp_path, raw))
+    assert bs.main(app) == 0
+    assert app.calls.count("ComSim") == 0
+    assert app.activations == ["Line energisation case", "Transformer energisation case"]
+    for name in ("Line energisation case", "Transformer energisation case"):
+        assert len(app.cases[name].GetContents("*.ElmRes")) == 21
+    assert app.cases["Base Case"].GetContents("*.ElmRes") == []
+    raw["mode"] = "run"
+    assert bs.main(app) == 0
+    assert app.calls.count("ComSim") == 42
+    root = tmp_path / "out" / "MAG"
+    assert len(list((root / "OHL" / "Line-1").glob("r01_*"))) == 1
+    assert len(list((root / "TRF" / "LLS-TR413").glob("r01_*"))) == 1
+    trf_log = next((root / "TRF" / "LLS-TR413").glob("r01_*/*_log.txt")).read_text()
+    assert "Line 1" not in trf_log                             # each study has its own log
+
+
+def test_main_both_carries_on_after_a_failed_study(tmp_path, monkeypatch):
+    app = FakeApp("both")
+    raw = raw_config(tmp_path, run="both", mode="create", line={"breaker": "NOPE"})
+    monkeypatch.setattr(bs, "config_path", lambda a: write_yaml(tmp_path, raw))
+    assert bs.main(app) == 1
+    assert len(app.cases["Transformer energisation case"].GetContents("*.ElmRes")) == 21
+    assert any("line FAILED" in m for _, m in app.messages)
+
 
 def test_main_reports_errors_without_traceback(tmp_path, monkeypatch):
     app = FakeApp()
@@ -589,6 +661,6 @@ def test_trf_capacitance_switch_missing_warns(tmp_path):
     app = FakeApp("trf")
     del app.trf._attrs["iopt_hf"]
     lg = log()
-    bs.check(app, cfg_for(tmp_path, "transformer"), lg)
+    bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     assert any("no 'iopt_hf' attribute" in l for l in lg.lines)
 

@@ -160,7 +160,7 @@ class FakeComLdf(FakeCmd):
         app.calls.append("ComLdf")
         if app.fail_ldf:
             return 1
-        if app.kind == "trf":
+        if hasattr(app, "trf"):
             n = app.trf.GetAttribute("n3tap_h")
             ratio = 1 + (n - app.typ.GetAttribute("n3tp0_h")) * app.typ.GetAttribute("du3tp_h") / 100
             u = (ratio if app.invert_ldf else 1 / ratio) if app.cb.GetAttribute("on_off") else 0.0
@@ -195,6 +195,17 @@ class FakeComSim(FakeCmd):
         return app.fail_sim
 
 
+class FakeCase(FakeObj):
+    def __init__(self, name, parent, app):
+        super().__init__(name, "IntCase", parent)
+        self.app = app
+
+    def Activate(self):
+        self.app.case = self
+        self.app.activations.append(self.loc_name)
+        return 0
+
+
 class FakeApp:
     """kind='line': BUSA_T --[CB_A]-- LINEA_T ==[Line 1]== LINEB_T --[CB_B]-- BUSB_T (+ open CB_X, load out)
     kind='trf':  SRC_T --[TR413_VS380]-- HV_T ==[LLS TR413 (ElmTr3)]== MV_T / LV_T (+ open CB_MV),
@@ -202,23 +213,27 @@ class FakeApp:
 
     def __init__(self, kind="line", unom=380.0, extra_line=False, du=1.25):
         self.kind = kind
-        self.messages, self.calls = [], []
+        self.messages, self.calls, self.activations = [], [], []
         self.fail_inc = self.fail_sim = self.fail_ldf = 0
         self.invert_ldf = False
         self.project = FakeObj("Magnum", "IntPrj")
         self.grid = FakeObj("Grid", "ElmNet", self.project)
-        cases = FakeObj("Study Cases", "IntPrjfolder", self.project)
-        name = "Line energisation case" if kind == "line" else "Transformer energisation case"
-        self.case = FakeObj(name, "IntCase", cases)
-        self.inc = FakeComInc("Initial Conditions", "ComInc", self.case, self,
-                              iopt_sim="rms", iopt_net="sym", iopt_show=0, iopt_adapt=1,
-                              dtemt=1e-4, tstart=0.0, iopt_sync=1, ciopt_sample=1,
-                              p_resvar=None, p_event=None)
-        self.sim = FakeComSim("Simulation", "ComSim", self.case, self, tstop=1.0)
-        self.ldf = FakeComLdf("Load Flow", "ComLdf", self.case, self, iopt_at=1)
-        self.events = FakeObj("Simulation Events/Fault", "IntEvt", self.case)
-        self.inc.SetAttribute("p_event", self.events)
+        self.cases_folder = FakeObj("Study Cases", "IntPrjfolder", self.project)
+        self.cases = {}
+        for name in ("Base Case", "Line energisation case", "Transformer energisation case"):
+            case = FakeCase(name, self.cases_folder, self)
+            inc = FakeComInc("Initial Conditions", "ComInc", case, self,
+                             iopt_sim="rms", iopt_net="sym", iopt_show=0, iopt_adapt=1,
+                             dtemt=1e-4, tstart=0.0, iopt_sync=1, ciopt_sample=1,
+                             p_resvar=None, p_event=None)
+            FakeComSim("Simulation", "ComSim", case, self, tstop=1.0)
+            FakeComLdf("Load Flow", "ComLdf", case, self, iopt_at=1)
+            inc.SetAttribute("p_event", FakeObj("Simulation Events/Fault", "IntEvt", case))
+            self.cases[name] = case
+        self.case = self.cases[{"line": "Line energisation case", "trf": "Transformer energisation case",
+                                "both": "Base Case"}[kind]]
         self._n = 0
+        self.role_of, self.live_always = {}, set()
 
         def term(nm, kv=unom, usage=2):
             return FakeObj(nm, "ElmTerm", self.grid, uknom=kv, iUsage=usage)
@@ -234,14 +249,14 @@ class FakeApp:
             return elm
 
         self.connect, self.branch, self.term = connect, branch, term
-        if kind == "line":
+        if kind in ("line", "both"):
             # substation bays as in the real model: busbars - selector disconnectors - node -
             # breaker - node - line disconnector - line end (junction node)
             bb1, bb2, bus_b = term("BB1_T", usage=0), term("BB2_T", usage=0), term("BUSB_T", usage=0)
             na1, na2, nb1, nb2, x = (term(n) for n in ("NA1_T", "NA2_T", "NB1_T", "NB2_T", "X_T"))
             line_a, line_b = term("LINEA_T", usage=1), term("LINEB_T", usage=1)
-            self.role_of = {"BB1_T": "BUS_A", "LINEB_T": "LINE_B"}
-            self.live_always = {"BUS_A"}
+            self.role_of.update({"BB1_T": "BUS_A", "LINEB_T": "LINE_B"})
+            self.live_always.add("BUS_A")
             self.sra = branch("A_SRA", "ElmCoup", bb1, na1, on_off=1)
             self.srb = branch("A_SRB", "ElmCoup", bb2, na1, on_off=0)
             self.cb_a = branch("CB_A", "ElmCoup", na1, na2, on_off=1)
@@ -256,11 +271,10 @@ class FakeApp:
             if extra_line:
                 other = FakeObj("Other", "ElmNet", self.project)
                 FakeObj("Line 1", "ElmLne", other, bus1=None, bus2=None)
-        else:
+        if kind in ("trf", "both"):
             src, hv = term("SRC_T"), term("HV_T")
             self.mv, lv, x = term("MV_T", 150.0), term("LV_T", 20.0), term("X_T", 150.0)
-            self.role_of = {"SRC_T": "SRC", "HV_T": "HV", "MV_T": "MV", "LV_T": "LV", "X_T": "X"}
-            self.live_always = set()
+            self.role_of.update({"SRC_T": "SRC", "HV_T": "HV", "MV_T": "MV", "LV_T": "LV"})
             self.typ = FakeObj("TR 380/150", "TypTr3", self.project,
                                n3tmn_h=1, n3tmx_h=21, n3tp0_h=11, du3tp_h=du,
                                n3tmn_m=0, n3tmx_m=0, n3tp0_m=0, du3tp_m=0.0,
@@ -290,8 +304,26 @@ class FakeApp:
     def GetCalcRelevantObjects(self, pattern):
         return [o for o in self.network if fnmatch.fnmatchcase(f"{o.loc_name}.{o.cls}", pattern)]
 
+    def _cmd(self, cls):
+        return next(c for c in self.case.children if c.cls == cls)
+
+    @property
+    def inc(self): return self._cmd("ComInc")
+
+    @property
+    def sim(self): return self._cmd("ComSim")
+
+    @property
+    def ldf(self): return self._cmd("ComLdf")
+
+    @property
+    def events(self): return self.inc.GetAttribute("p_event")
+
     def GetActiveStudyCase(self):
         return self.case
+
+    def GetProjectFolder(self, kind):
+        return self.cases_folder if kind == "study" else None
 
     def GetActiveProject(self):
         return self.project

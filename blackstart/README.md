@@ -18,17 +18,22 @@ Status: line and transformer studies written and tested against a simulated Powe
 
 ## How to run
 
-1. In PowerFactory, create the study case yourself (one for the line, one for the
-   transformer) and activate it.
-2. Create a ComPython object in it pointing at `blackstart.py`.
-3. In `blackstart.yaml` set `run: line` or `run: transformer` and fill in the `<-- EDIT`
-   lines: study case name, element name, breaker (and for the line, the receiving-end
-   terminal). Names exactly as in PowerFactory; spaces are fine.
-4. Run with `mode: check`. The script creates the 21 switch events, sets up and checks
-   everything, and does a short EMT run to prove the result variables exist. Nothing is
-   written to disk. Read the output window.
-5. Save the project (Ctrl+S), set `mode: run`, run again. Event by event it simulates,
-   writes the CSV rows and the plot, and prints the elapsed time, until all 21 are done.
+1. In PowerFactory, create the two study cases yourself (one for the line, one for the
+   transformer), e.g. as copies of your base case.
+2. Create a ComPython object pointing at `blackstart.py`.
+3. In `blackstart.yaml` fill in the `<-- EDIT` lines: `run` (`line`, `transformer` or
+   `both`), study case names, element names, breakers and the line's receiving terminal.
+   Names exactly as in PowerFactory; spaces are fine.
+4. `mode: create` and execute. Takes seconds and simulates nothing. For each study it
+   activates the study case by name and sets everything up: the 21 switch events, the 21
+   result files with every variable, EMT settings, breaker state, and for the transformer
+   residual flux and tap. Nothing is written to disk. Read the output window.
+5. Save the project (Ctrl+S).
+6. `mode: run` and execute. Event by event it simulates, writes the CSV rows and the plot,
+   and prints the elapsed time, until all 21 are done. With `run: both` it then activates
+   the transformer study case and does the same. If one study stops with an error, the
+   other still runs. The run uses the result files made by create; once they hold
+   results they are never reused, so the next run gets a new revision.
 
 If a name exists more than once in the network (e.g. two `RA6_VSA` breakers), the
 script takes the one connected to the line or transformer. Only if it still cannot
@@ -98,14 +103,14 @@ and the HV and MV winding currents (kA, `m:i:bushv` / `m:i:busmv`).
   recording terminals in service, breaker states as required, plus everything in the
   YAML `checks` (`in_service`, `out_of_service`, `closed`, `open`, as `Name.Class`).
   Printed as an OK/FAIL table; any FAIL stops the script.
-- The active study case must have the name given in `study_case`.
+- The study case named in `study_case` is activated by the script; it must already exist.
 - 21 events `MAG_<OHL|TRF>_<code>_T00…T20` (created once, verified on later runs);
   21 result files per run `…_T00_r01…`; a second run adds `_r02`. Nothing is overwritten.
 - After each event: CSV rows, waveform window, event plot and `run.json` written straight
   away; output window shows the peaks, that case's time, total time and time remaining.
 - Violations are recorded and reported; they never stop the sweep. Simulation errors do.
 - The kV peak converted to p.u. must agree with the p.u. peak within 2 % (`kV_pu_check`).
-- Modes: `check`, `run`, `extract` (re-read revision `extract_revision`), `plots`
+- Modes: `create`, `run`, `extract` (re-read revision `extract_revision`), `plots`
   (rebuild plots from `plots_folder`).
 
 ## Output folder structure

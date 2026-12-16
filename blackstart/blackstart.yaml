@@ -6,12 +6,19 @@
 #  file each), 5 s simulation, 50 µs step, limit 1.56 p.u., residual flux
 #  +0.70/-0.35/-0.35 p.u., all EMT settings checked and corrected.
 #
-#  Before you run: create the study case yourself and ACTIVATE it. The script puts
-#  its 21 switch events and result files in that study case and nowhere else.
+#  Create the two study cases yourself (e.g. copies of your base case). The script
+#  activates them by name and puts its events and result files only in them.
+#
+#  1. mode: create  -> sets everything up, simulates nothing (fast):
+#                      switch events, result files with all variables, EMT settings,
+#                      breaker state, residual flux and tap (transformer).
+#  2. Save the project (Ctrl+S).
+#  3. mode: run     -> runs the 21 simulations one after another; CSV, plot and
+#                      elapsed time after each. run: both does line, then transformer.
 # =============================================================================
 
-run: line                 # <-- EDIT  which study: line | transformer
-mode: check               # <-- EDIT  check first, then run
+run: both                 # <-- EDIT  which study: line | transformer | both
+mode: create              # <-- EDIT  create first, then run
 output_root: 'C:\Users\SHIRED\OneDrive - DNV\Projects\TenneT Blackstart Northern Netherlands\Automation\Results'   # <-- EDIT
 
 line:
@@ -39,6 +46,8 @@ advanced:
     line: {}
     transformer: {}
 
+  # Two more modes: extract (re-read the results of a finished run) and plots
+  # (redraw the plots of a run folder).
   extract_revision:              # mode extract: revision to re-read, e.g. 1 for r01
   plots_folder: ""               # mode plots: run folder, e.g. r01_20261215-101500_dt050u
 
