@@ -25,12 +25,14 @@ line:
   study_case: "Line energisation"         # <-- EDIT  name of your line study case
   name: "VVL-EOS380 P"                    # <-- EDIT  the line (ElmLne)
   breaker: "RA6_VSA"                      # <-- EDIT  sending-end breaker, closed by the 21 events
+  substation: "Eemshaven Oudeschip 380"   # <-- EDIT  substation of the breaker (name or short name)
   receiving_terminal: "Terminal(27)"      # <-- EDIT  junction node at the far end of the line
 
 transformer:
   study_case: "Transformer energisation"  # <-- EDIT  name of your transformer study case
   name: "VVL TR421"                       # <-- EDIT  the transformer (ElmTr3 / ElmTr2)
   breaker: "TR421_VS380"                  # <-- EDIT  HV breaker, closed by the 21 events
+  substation: ""                          # <-- EDIT  optional: substation of the breaker
 
 
 # =============================================================================

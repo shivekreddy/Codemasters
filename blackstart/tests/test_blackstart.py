@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import blackstart as bs  # noqa: E402
-from fake_pf import FakeApp, FakeObj, transient_amp  # noqa: E402
+from fake_pf import FakeApp, FakeObj, transient_amp, unwrap  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -250,7 +250,7 @@ def test_line_full_sweep(tmp_path):
     evts = app.events.GetContents("*.EvtSwitch")
     assert [e.loc_name for e in evts] == [cfg.event_name(ms) for ms in range(21)]
     for ms, e in zip(range(21), evts):
-        assert e.GetAttribute("p_target") is app.cb_a
+        assert unwrap(e.GetAttribute("p_target")) is app.cb_a
         assert e.GetAttribute("time") == pytest.approx(ms / 1000)
         assert e.GetAttribute("i_switch") == 1 and e.GetAttribute("i_allph") == 1
     assert [e.loc_name for e in evts if not e.GetAttribute("outserv")] == [cfg.event_name(0)]
@@ -346,7 +346,7 @@ def test_run_uses_the_prepared_files_then_a_new_revision(tmp_path):
     bs.create(app, cfg, log())
     prepared = app.case.GetContents("*.ElmRes")
     f1 = run(app, cfg)
-    assert f1.name.startswith("r01_") and app.case.GetContents("*.ElmRes") == prepared
+    assert f1.name.startswith("r01_") and [unwrap(r) for r in app.case.GetContents("*.ElmRes")] == [unwrap(r) for r in prepared]
     assert all(r.time for r in prepared)                       # the prepared files now hold the results
     assert bs.create(app, cfg, log()) == 2                     # r01 has data: never reused
     f2 = run(app, cfg)
@@ -404,6 +404,32 @@ def test_duplicate_line_name_needs_parent(tmp_path):
     with pytest.raises(bs.StudyError, match='name: "Line 1", parent: "Grid"'):
         run(app, cfg_for(tmp_path))
     run(app, cfg_for(tmp_path, line={"name": {"name": "Line 1", "parent": "Grid"}}))
+
+
+def test_breaker_substation_from_yaml(tmp_path):
+    app = FakeApp()
+    sub = FakeObj("Eemshaven 220", "ElmSubstat", app.grid, sShort="EEM220")
+    twin = FakeObj("CB_A", "ElmCoup", sub, on_off=1)
+    app.connect(twin, "bus1", app.term("T220_1")); app.connect(twin, "bus2", app.term("T220_2"))
+    app.network.append(twin)
+    lg = log()
+    bs.create(app, cfg_for(tmp_path, line={"substation": "Grid"}), lg)
+    assert app.cb_a.GetAttribute("on_off") == 0 and twin.GetAttribute("on_off") == 1
+    with pytest.raises(bs.StudyError, match="it does exist in: 'Grid', 'Eemshaven 220'"):
+        bs.create(app, cfg_for(tmp_path, line={"substation": "Nowhere 380"}), log())
+    with pytest.raises(bs.StudyError, match="does not lead to line"):  # short name matches the twin
+        bs.create(app, cfg_for(tmp_path, line={"substation": "eem220"}), log())
+
+
+def test_duplicate_breaker_message_suggests_substation(tmp_path):
+    app = FakeApp()
+    sub = FakeObj("Eemshaven 220", "ElmSubstat", app.grid)
+    twin = FakeObj("CB_A", "ElmCoup", sub, on_off=1)
+    na1, na2 = (next(o for o in app.network if o.loc_name == n) for n in ("NA1_T", "NA2_T"))
+    app.connect(twin, "bus1", na1); app.connect(twin, "bus2", na2)  # both in the line bay: undecidable
+    app.network.append(twin)
+    with pytest.raises(bs.StudyError, match='substation: "Eemshaven 220"'):
+        bs.create(app, cfg_for(tmp_path), log())
 
 
 def test_duplicate_breaker_name_resolved_by_connection(tmp_path):
@@ -506,7 +532,7 @@ def test_trf_full_sweep(tmp_path):
     cfg = cfg_for(tmp_path, "transformer")
     folder = run(app, cfg)
     evts = app.events.GetContents("*.EvtSwitch")
-    assert len(evts) == 21 and all(e.GetAttribute("p_target") is app.cb for e in evts)
+    assert len(evts) == 21 and all(unwrap(e.GetAttribute("p_target")) is app.cb for e in evts)
     assert app.cb.GetAttribute("on_off") == 0
     res = app.case.GetContents("*.ElmRes")[0]
     assert len(res.vars) == 2 * (12 + 3)               # HV, MV: 12 voltages + 3 currents each
@@ -676,8 +702,9 @@ def test_search_stays_in_the_bay_of_a_big_substation(tmp_path):
         for nm, t1, t2 in ((f"BAY{i}_SRA", bb1, n1), (f"BAY{i}_SRB", bb2, n1),
                            (f"BAY{i}_VS", n1, n2), (f"BAY{i}_SL", n2, end)):
             app.network.append(app.branch(nm, "ElmCoup", t1, t2, on_off=1))
-    twin = app.branch("CB_A", "ElmCoup", app.term("FAR_1"), app.term("FAR_2"), on_off=1)
-    app.network.append(twin)                                      # duplicate name elsewhere
+    twin = FakeObj("CB_A", "ElmCoup", FakeObj("Eemshaven 220", "ElmSubstat", app.grid), on_off=1)
+    app.connect(twin, "bus1", app.term("FAR_1")); app.connect(twin, "bus2", app.term("FAR_2"))
+    app.network.append(twin)                                      # same name, other substation
     bs.create(app, cfg_for(tmp_path), log())
     visited = [k for k in bs._TOPO if k[0] == "c"]
     assert len(visited) < 30, len(visited)

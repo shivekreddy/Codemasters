@@ -223,6 +223,12 @@ def _ref(raw, key: str) -> ObjRef:
     raise StudyError(f"Config: '{key}' needs a name (the PowerFactory loc_name).")
 
 
+def _with_substation(ref: ObjRef, substation) -> ObjRef:
+    if substation and str(substation).strip():
+        ref.parent = str(substation).strip()
+    return ref
+
+
 def code_from_name(name: str) -> str:
     """'VVL-EOS380 P' -> 'VVL-EOS380-P': the name made safe for file and object names."""
     return re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9_-]+", "-", name)).strip("-_")
@@ -283,7 +289,8 @@ def parse_config(raw: dict, study_override: str = "") -> Config:
         study_case=str(sec["study_case"]).strip(),
         code=code_from_name(element.name),
         element=element,
-        breakers={"breaker": _ref(sec["breaker"], f"{spec['section']}.breaker")},
+        breakers={"breaker": _with_substation(_ref(sec["breaker"], f"{spec['section']}.breaker"),
+                                              sec.get("substation"))},
         checks={k: [str(x).strip() for x in (v or [])] for k, v in checks.items()},
         terminals={k: v for k, v in terms.items() if k in spec["roles"]},
         variables=variables,
@@ -803,6 +810,8 @@ def _same(a, b) -> bool:
             return abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(b)))
         except (TypeError, ValueError):
             return False
+    if hasattr(a, "GetFullName") and hasattr(b, "GetFullName"):
+        return same(a, b)                  # PowerFactory objects: compare identity, not wrappers
     return a == b
 
 
@@ -819,26 +828,47 @@ def _parent_name(obj) -> str:
     return p.loc_name if p is not None else ""
 
 
+SHORT_NAME_ATTRS = ("sShort", "shortname")    # substation "Short Name" (e.g. EOS380), if readable
+
+
+def in_container(obj, name: str, levels: int = 6) -> bool:
+    """True if any folder above obj (bay, substation, site...) has this name or short name."""
+    want = name.strip().lower()
+    p = obj.GetParent()
+    for _ in range(levels):
+        if p is None:
+            return False
+        names = [p.loc_name] + [str(_get(p, a)) for a in SHORT_NAME_ATTRS if _has(p, a)]
+        if want in (n.strip().lower() for n in names):
+            return True
+        p = p.GetParent()
+    return False
+
+
 def find_unique(app, ref: ObjRef, pf_class: str, label: str, prefer=None, why: str = ""):
     """One object by name. If the name exists more than once, `prefer` (obj -> bool) picks the one
     that fits the study (e.g. the breaker connected to the line), so the YAML needs no 'parent'."""
-    found = [o for o in app.GetCalcRelevantObjects(f"{ref.name}.{pf_class}") if o.loc_name == ref.name]
-    if ref.parent:
-        found = [o for o in found if _parent_name(o) == ref.parent]
+    every = [o for o in app.GetCalcRelevantObjects(f"{ref.name}.{pf_class}") if o.loc_name == ref.name]
+    found = [o for o in every if in_container(o, ref.parent)] if ref.parent else every
     if not found:
         where = f" in '{ref.parent}'" if ref.parent else ""
-        raise StudyError(f"{label}: no {pf_class} named '{ref.name}'{where} in the active network.")
+        elsewhere = ("; it does exist in: " + ", ".join(f"'{_parent_name(o)}'" for o in every)) if every else ""
+        raise StudyError(f"{label}: no {pf_class} named '{ref.name}'{where} in the active network{elsewhere}.")
     if len(found) > 1 and prefer is not None:
         fits = [o for o in found if prefer(o)]
         if len(fits) == 1:
             return fits[0]
     if len(found) > 1:
         key = label.rsplit(".", 1)[-1]
-        options = "; ".join(f'{key}: {{name: "{ref.name}", parent: "{_parent_name(o)}"}}  ->  '
-                            f"{o.GetFullName()}" for o in found)
         hint = f" None or several of them are {why}." if why else ""
-        raise StudyError(f"{label}: {len(found)} objects named '{ref.name}'.{hint} Replace the line "
-                         f"in the YAML with one of these: {options}")
+        if key == "breaker":
+            options = "; ".join(f'substation: "{_parent_name(o)}"  ->  {o.GetFullName()}' for o in found)
+            how = f"Add one of these lines under {label.split('.')[0]}: in the YAML"
+        else:
+            options = "; ".join(f'{key}: {{name: "{ref.name}", parent: "{_parent_name(o)}"}}  ->  '
+                                f"{o.GetFullName()}" for o in found)
+            how = "Replace the line in the YAML with one of these"
+        raise StudyError(f"{label}: {len(found)} objects named '{ref.name}'.{hint} {how}: {options}")
     return found[0]
 
 
@@ -889,6 +919,18 @@ MAX_SWITCH_HOPS = 6                      # switches between a line/transformer e
 _TOPO: dict = {}                         # PowerFactory lookups cached for one study (API calls are slow)
 
 
+def okey(obj) -> str:
+    """Identity of a PowerFactory object. PowerFactory hands out a NEW Python wrapper every time a
+    reference is read (GetAttribute, GetContents, ...), so `is` / id() never match: compare paths."""
+    return obj.GetFullName()
+
+
+def same(a, b) -> bool:
+    if a is None or b is None:
+        return a is b
+    return a is b or okey(a) == okey(b)
+
+
 def reset_topology_cache() -> None:
     _TOPO.clear()
 
@@ -898,7 +940,7 @@ def is_closed(cb) -> bool:
 
 
 def couplers_at(term) -> list:
-    key = ("c", id(term))
+    key = ("c", okey(term))
     if key in _TOPO:
         return _TOPO[key][1]
     out = []
@@ -918,14 +960,14 @@ def couplers_at(term) -> list:
 
 
 def coupler_terminals(cb) -> list:
-    key = ("t", id(cb))
+    key = ("t", okey(cb))
     if key not in _TOPO:
         _TOPO[key] = (cb, [t for t in terminals_of(cb) if t is not None])
     return _TOPO[key][1]
 
 
 def _busbar_cached(term) -> bool:
-    key = ("b", id(term))
+    key = ("b", okey(term))
     if key not in _TOPO:
         _TOPO[key] = (term, is_busbar(term))
     return _TOPO[key][1]
@@ -934,25 +976,30 @@ def _busbar_cached(term) -> bool:
 def _walk(start, exclude, closed_only: bool, goal=None):
     """Breadth-first walk through ElmCoup only, staying inside the bay: a busbar is reached but
     not walked through (that would open up the whole substation).
-    Returns ({terminal id: (terminal, hops, (previous terminal, coupler) or None)}, couplers seen
-    as {coupler id: (coupler, hops of the terminal it was reached from, that terminal)})."""
-    seen = {id(start): (start, 0, None)}
+    Returns ({terminal key: (terminal, hops, (previous terminal, coupler) or None)}, couplers seen
+    as {coupler key: (coupler, hops of the terminal it was reached from, that terminal)})."""
+    start_key = okey(start)
+    goal_key = okey(goal) if goal is not None else None
+    excluded = {okey(x) for x in exclude}
+    seen = {start_key: (start, 0, None)}
     via = {}
     frontier = [start]
     for hop in range(1, MAX_SWITCH_HOPS + 1):
         nxt = []
         for t in frontier:
-            if t is not start and _busbar_cached(t):
+            if okey(t) != start_key and _busbar_cached(t):
                 continue
             for cb in couplers_at(t):
-                if any(cb is x for x in exclude) or (closed_only and not is_closed(cb)):
+                ck = okey(cb)
+                if ck in excluded or (closed_only and not is_closed(cb)):
                     continue
-                if id(cb) not in via:
-                    via[id(cb)] = (cb, hop - 1, t)
+                if ck not in via:
+                    via[ck] = (cb, hop - 1, t)
                 for other in coupler_terminals(cb):
-                    if id(other) not in seen:
-                        seen[id(other)] = (other, hop, (t, cb))
-                        if other is goal:
+                    k = okey(other)
+                    if k not in seen:
+                        seen[k] = (other, hop, (t, cb))
+                        if k == goal_key:
                             return seen, via
                         nxt.append(other)
         frontier = nxt
@@ -962,21 +1009,21 @@ def _walk(start, exclude, closed_only: bool, goal=None):
 
 
 def switch_distances(start, exclude, closed_only: bool) -> dict:
-    """{terminal id: (terminal, hops)} reachable from start through switches, within the bay."""
+    """{terminal key: (terminal, hops)} reachable from start through switches, within the bay."""
     seen, _ = _walk(start, exclude, closed_only)
     return {k: (t, h) for k, (t, h, _) in seen.items()}
 
 
 def switch_path(start, goal, exclude, closed_only: bool):
     """Couplers on the shortest switch path start -> goal, or None if not reachable."""
-    if start is goal:
+    if same(start, goal):
         return []
     seen, _ = _walk(start, exclude, closed_only, goal=goal)
-    if id(goal) not in seen:
+    if okey(goal) not in seen:
         return None
     path, node = [], goal
-    while seen[id(node)][2] is not None:
-        node, cb = seen[id(node)][2]
+    while seen[okey(node)][2] is not None:
+        node, cb = seen[okey(node)][2]
         path.append(cb)
     return list(reversed(path))
 
@@ -1059,7 +1106,7 @@ def report_connections(term, exclude, label: str, log: Log) -> list:
             elm = _get(cub, "obj_id")
         except Exception:
             elm = None
-        if elm is None or any(elm is x for x in exclude):
+        if elm is None or any(same(elm, x) for x in exclude):
             continue
         if elm.GetClassName() == "ElmCoup":
             state = breaker_state(elm)
@@ -1143,7 +1190,7 @@ def ensure_events(app, cfg: Config, target, log: Log) -> dict:
             _set(evt, "outserv", 1)
             created += 1
         problems = []
-        if _get(evt, "p_target") is not target:
+        if not same(_get(evt, "p_target"), target):
             problems.append("target")
         if abs(float(_get(evt, "time")) - t) > 1e-9:
             problems.append(f"time {_get(evt, 'time')} s (expected {t} s)")
@@ -1370,12 +1417,13 @@ def activate_study_case(app, cfg: Config, log: Log):
 
 def line_bays(line) -> dict:
     """The switches behind each line end: {line terminal id: (terminal, bay_couplers)}."""
-    return {id(t): (t, bay_couplers(t)) for t in terminals_of(line) if t is not None}
+    return {okey(t): (t, bay_couplers(t)) for t in terminals_of(line) if t is not None}
 
 
 def nearest_line_end(bays: dict, cb):
     """(hops, breaker terminal on the line side, line terminal) for the line end behind which cb sits."""
-    hits = [(bay[id(cb)][1], bay[id(cb)][2], end) for end, bay in bays.values() if id(cb) in bay]
+    k = okey(cb)
+    hits = [(bay[k][1], bay[k][2], end) for end, bay in bays.values() if k in bay]
     return min(hits, key=lambda h: h[0]) if hits else None
 
 
@@ -1389,7 +1437,7 @@ def locate_line_terminals(app, cfg: Config, line, cb, bays: dict, log: Log) -> d
         raise StudyError(f"Breaker '{cb.loc_name}' does not lead to line '{line.loc_name}' through "
                          f"switches. Check line.breaker.")
     _, line_side, line_a = near
-    line_b = next(t for t in line_terms if t is not line_a)
+    line_b = next(t for t in line_terms if not same(t, line_a))
 
     want = cfg.terminals["LINE_B"]
     if want.name != line_b.loc_name or (want.parent and want.parent != _parent_name(line_b)):
@@ -1405,7 +1453,7 @@ def locate_line_terminals(app, cfg: Config, line, cb, bays: dict, log: Log) -> d
     if "BUS_A" in cfg.terminals:
         out["BUS_A"] = find_terminal_by_name(app, cfg.terminals["BUS_A"], "advanced.terminals.BUS_A")
         return out
-    bus_side = next(t for t in terminals_of(cb) if t is not None and t is not line_side)
+    bus_side = next(t for t in terminals_of(cb) if t is not None and not same(t, line_side))
     found = switch_distances(bus_side, [cb], closed_only=True)
     bars = sorted(((h, t.loc_name, t) for t, h in found.values() if is_busbar(t)), key=lambda b: (b[0], b[1]))
     if not bars:
@@ -1433,7 +1481,7 @@ def report_receiving_end(term, line, log: Log) -> list:
             continue
         for cub in cubicles:
             elm = _get(cub, "obj_id")
-            if elm is None or elm is line or elm.GetClassName() == "ElmCoup":
+            if elm is None or same(elm, line) or elm.GetClassName() == "ElmCoup":
                 continue
             if not int(_get(elm, "outserv")):
                 found.append(f"{elm.loc_name}.{elm.GetClassName()}")
@@ -1463,7 +1511,7 @@ def setup_line(app, cfg: Config, log: Log) -> Setup:
     log.info(f"Network lookup done in {time.perf_counter() - t0:.1f} s.")
     roles = cfg.roles
     terms = {r: auto[r] for r in roles}
-    if len({id(terms[r]) for r in roles}) != len(roles):
+    if len({okey(terms[r]) for r in roles}) != len(roles):
         raise StudyError("Busbar A and the receiving end are the same terminal; check the config.")
     log.info("Recording locations:")
     for r in roles:
@@ -1511,13 +1559,13 @@ def set_residual_flux(app, trf, log: Log) -> dict:
     switched_off = []
     for cls in ("ElmTr3", "ElmTr2"):
         for other in app.GetCalcRelevantObjects(f"*.{cls}"):
-            if other is trf or not _has(other, FLUX_ATTR["enable"]):
+            if same(other, trf) or not _has(other, FLUX_ATTR["enable"]):
                 continue
             if int(_get(other, FLUX_ATTR["enable"])):
                 _set(other, FLUX_ATTR["enable"], 0)
                 switched_off.append(other.GetFullName())
     still_on = [o.loc_name for cls in ("ElmTr3", "ElmTr2") for o in app.GetCalcRelevantObjects(f"*.{cls}")
-                if o is not trf and _has(o, FLUX_ATTR["enable"]) and int(_get(o, FLUX_ATTR["enable"]))]
+                if not same(o, trf) and _has(o, FLUX_ATTR["enable"]) and int(_get(o, FLUX_ATTR["enable"]))]
     if still_on:
         raise StudyError("Residual flux still enabled on: " + ", ".join(still_on))
     if switched_off:
@@ -1664,7 +1712,7 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
     hv = terminal_at(trf, TRF_SIDES[trf.GetClassName()]["HV"])
     hv_bay = bay_couplers(hv) if hv is not None else {}
     cb = find_unique(app, cfg.breakers["breaker"], "ElmCoup", "transformer.breaker",
-                     prefer=lambda o: id(o) in hv_bay,
+                     prefer=lambda o: okey(o) in hv_bay,
                      why=f"connected to the HV side of '{trf.loc_name}'")
     cls = trf.GetClassName()
     log.info(f"Transformer: {trf.GetFullName()} ({cls})")
@@ -1683,7 +1731,7 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
                          f"does not lead to the transformer HV terminal '{terms['HV'].loc_name}' "
                          f"through switches. Check the breaker name.")
     _, trf_side, bay_switches = paths[0]
-    source = next(t for t in cb_terms if t is not trf_side)
+    source = next(t for t in cb_terms if not same(t, trf_side))
     if bay_switches:
         log.info(f"Between '{cb.loc_name}' and the HV terminal: "
                  + ", ".join(c.loc_name for c in bay_switches))

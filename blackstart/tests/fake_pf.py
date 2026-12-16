@@ -13,6 +13,32 @@ import fnmatch
 import math
 
 
+class Ref:
+    """What PowerFactory really returns: a NEW Python wrapper each time an object is handed out,
+    so `is` and id() never match between two reads of the same object."""
+    __slots__ = ("_t",)
+
+    def __init__(self, target):
+        object.__setattr__(self, "_t", target)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_t"), name)
+
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_t"), name, value)
+
+    def __repr__(self):
+        return f"Ref({object.__getattribute__(self, '_t')!r})"
+
+
+def wrap(v):
+    return Ref(unwrap(v)) if isinstance(v, (FakeObj, Ref)) else v
+
+
+def unwrap(v):
+    return object.__getattribute__(v, "_t") if isinstance(v, Ref) else v
+
+
 class FakeObj:
     def __init__(self, loc_name, cls, parent=None, **attrs):
         self.loc_name = loc_name
@@ -26,15 +52,15 @@ class FakeObj:
     def GetAttribute(self, name):
         if name not in self._attrs:
             raise AttributeError(f"{self.cls} has no attribute {name}")
-        return self._attrs[name]
+        return wrap(self._attrs[name])
 
     def SetAttribute(self, name, value):
         if name not in self._attrs and not name.startswith("m:"):
             raise AttributeError(f"{self.cls} has no attribute {name}")
-        self._attrs[name] = value
+        self._attrs[name] = unwrap(value)
 
     def GetParent(self):
-        return self._parent
+        return wrap(self._parent)
 
     def GetClassName(self):
         return self.cls
@@ -50,14 +76,14 @@ class FakeObj:
         out = []
         for c in self.children:
             if fnmatch.fnmatchcase(f"{c.loc_name}.{c.cls}", pattern):
-                out.append(c)
+                out.append(wrap(c))
             if recursive:
                 out.extend(c.GetContents(pattern, 1))
         return out
 
     def CreateObject(self, cls, name):
         defaults = {"EvtSwitch": dict(p_target=None, time=0.0, i_switch=0, i_allph=0)}
-        return FakeObj(name, cls, self, **defaults.get(cls, {}))
+        return wrap(FakeObj(name, cls, self, **defaults.get(cls, {})))
 
     def Delete(self):
         self._parent.children.remove(self)
@@ -75,7 +101,7 @@ class FakeRes(FakeObj):
         self.data = []
 
     def AddVariable(self, obj, var):
-        self.vars.append((obj, var))
+        self.vars.append((unwrap(obj), var))
         return 0
 
     def Load(self):
@@ -86,7 +112,7 @@ class FakeRes(FakeObj):
 
     def FindColumn(self, obj, var):
         for i, (o, v) in enumerate(self.vars):
-            if o is obj and v == var and i < len(self.data):
+            if o is unwrap(obj) and v == var and i < len(self.data):
                 return i
         return -1
 
@@ -302,7 +328,7 @@ class FakeApp:
             yield from self._walk(c)
 
     def GetCalcRelevantObjects(self, pattern):
-        return [o for o in self.network if fnmatch.fnmatchcase(f"{o.loc_name}.{o.cls}", pattern)]
+        return [wrap(o) for o in self.network if fnmatch.fnmatchcase(f"{o.loc_name}.{o.cls}", pattern)]
 
     def _cmd(self, cls):
         return next(c for c in self.case.children if c.cls == cls)
@@ -317,13 +343,13 @@ class FakeApp:
     def ldf(self): return self._cmd("ComLdf")
 
     @property
-    def events(self): return self.inc.GetAttribute("p_event")
+    def events(self): return unwrap(self.inc.GetAttribute("p_event"))
 
     def GetActiveStudyCase(self):
-        return self.case
+        return wrap(self.case)
 
     def GetProjectFolder(self, kind):
-        return self.cases_folder if kind == "study" else None
+        return wrap(self.cases_folder) if kind == "study" else None
 
     def GetActiveProject(self):
         return self.project
@@ -331,13 +357,13 @@ class FakeApp:
     def GetFromStudyCase(self, name):
         cmds = {"ComInc": self.inc, "ComSim": self.sim, "ComLdf": self.ldf, "IntEvt": self.events}
         if name in cmds:
-            return cmds[name]
+            return wrap(cmds[name])
         if name.endswith(".ElmRes"):
             loc = name[:-len(".ElmRes")]
             for c in self.case.children:
                 if c.loc_name == loc and c.cls == "ElmRes":
-                    return c
-            return FakeRes(loc, self.case)
+                    return wrap(c)
+            return wrap(FakeRes(loc, self.case))
         raise KeyError(name)
 
     def GetCurrentScript(self):
