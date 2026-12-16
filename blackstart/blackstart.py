@@ -12,12 +12,12 @@ ComPython string input parameter ``study`` with the same values, which wins.
 
 Line energisation (run: line)
 -----------------------------
-    busbar A (BUS_A) -[disc.]-[breaker A]-[disc.]- line end A ==== line ==== LINE_B -[breaker B]- busbar B
-                              swept 0-20 ms                                (junction)  stays OPEN
-Breaker A energises the line; breaker B stays open for the whole run (it closes
-in a later step). Records phase-to-ground and line-to-line voltages at busbar A
-and at the receiving-end junction node of the line (LINE_B). Both terminals are
-found by walking the substation's switches (ElmCoup) from the breakers.
+    busbar A -[disc.]-[breaker]-[disc.]- line ==== receiving_terminal (junction node, open end)
+                      swept 0-20 ms
+The breaker closes and energises the line; nothing is closed at the receiving end
+(an open-ended line gives the same result as closing breaker B onto an empty busbar).
+Records phase-to-ground and line-to-line voltages at busbar A (found automatically
+through the substation switches) and at the receiving terminal.
 
 Transformer energisation (run: transformer)
 -------------------------------------------
@@ -126,16 +126,16 @@ PF_NAME_MAX = 40
 KV_PU_TOLERANCE = 0.02
 STATE_KEYS = ("in_service", "out_of_service", "closed", "open")
 
+DEFAULT_STUDY_CODE = "MAG"
 STUDIES = {
-    "line": {"section": "line_energisation", "kind": "OHL", "element_key": "line",
-             "roles": ("BUS_A", "LINE_B"),
-             "breakers": ("breaker_a", "breaker_b")},
-    "transformer": {"section": "trf_energisation", "kind": "TRF", "element_key": "transformer",
-                    "roles": ("HV", "MV"), "breakers": ("breaker",)},
+    "line": {"section": "line", "kind": "OHL", "roles": ("BUS_A", "LINE_B"),
+             "required": ("study_case", "name", "breaker", "receiving_terminal")},
+    "transformer": {"section": "transformer", "kind": "TRF", "roles": ("HV", "MV"),
+                    "required": ("study_case", "name", "breaker")},
 }
 ROLE_LABELS = {
-    "BUS_A": "Busbar A (source side)",
-    "LINE_B": "Line end B (receiving end, open)",
+    "BUS_A": "Sending busbar (source side)",
+    "LINE_B": "Receiving end of the line (open)",
     "HV": "Transformer HV terminal",
     "MV": "Transformer MV terminal",
 }
@@ -223,6 +223,11 @@ def _ref(raw, key: str) -> ObjRef:
     raise StudyError(f"Config: '{key}' needs a name (the PowerFactory loc_name).")
 
 
+def code_from_name(name: str) -> str:
+    """'VVL-EOS380 P' -> 'VVL-EOS380-P': the name made safe for file and object names."""
+    return re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9_-]+", "-", name)).strip("-_")
+
+
 def parse_config(raw: dict, study_override: str = "") -> Config:
     if not isinstance(raw, dict):
         raise StudyError("Config file is empty or not a mapping.")
@@ -230,15 +235,14 @@ def parse_config(raw: dict, study_override: str = "") -> Config:
     if study not in STUDIES:
         raise StudyError(f"Config: 'run' must be one of {sorted(STUDIES)}, got '{study}'.")
     spec = STUDIES[study]
-    for key in ("study_code", "output_root"):
-        if not raw.get(key):
-            raise StudyError(f"Config: '{key}' is missing.")
+    if not raw.get("output_root"):
+        raise StudyError("Config: 'output_root' is missing.")
     sec = raw.get(spec["section"])
     if not isinstance(sec, dict):
-        raise StudyError(f"Config: section '{spec['section']}' is missing.")
-    elem = sec.get(spec["element_key"])
-    if not isinstance(elem, dict) or not str(elem.get("code") or "").strip():
-        raise StudyError(f"Config: {spec['section']}.{spec['element_key']} needs 'code' and 'name'.")
+        raise StudyError(f"Config: section '{spec['section']}:' is missing.")
+    for key in spec["required"]:
+        if not sec.get(key) or (isinstance(sec[key], str) and not sec[key].strip()):
+            raise StudyError(f"Config: {spec['section']}.{key} is empty.")
     adv = raw.get("advanced") or {}
     variables = dict(DEFAULT_VARIABLES)
     variables.update({k: str(v) for k, v in (adv.get("variables") or {}).items() if v})
@@ -247,37 +251,37 @@ def parse_config(raw: dict, study_override: str = "") -> Config:
         raise StudyError(f"Config: unknown advanced.variables keys {sorted(unknown)}.")
     terms = {}
     for k, v in (adv.get("terminals") or {}).items():
-        if isinstance(v, dict):
-            if str(v.get("name") or "").strip():
-                terms[k.upper()] = _ref(v, f"advanced.terminals.{k}")
-        elif v:
-            terms[k.upper()] = ObjRef(str(v).strip())
+        if v:
+            terms[k.upper()] = _ref(v, f"advanced.terminals.{k}")
+    if study == "line":
+        terms["LINE_B"] = _ref(sec["receiving_terminal"], "line.receiving_terminal")
+    element = _ref(sec["name"], f"{spec['section']}.name")
+    checks = (adv.get("checks") or {}).get(study) or {}
     cfg = Config(
         study=study,
-        study_code=str(raw["study_code"]).strip(),
+        study_code=str(adv.get("study_code") or DEFAULT_STUDY_CODE).strip(),
         output_root=Path(str(raw["output_root"])),
-        mode=str(sec.get("mode", "check")).strip().lower(),
-        study_case=str(sec.get("study_case") or "").strip(),
-        code=str(elem["code"]).strip(),
-        element=_ref(elem, f"{spec['section']}.{spec['element_key']}"),
-        breakers={k: _ref(sec.get(k), f"{spec['section']}.{k}") for k in spec["breakers"]},
-        checks={k: [str(x).strip() for x in (v or [])] for k, v in (sec.get("checks") or {}).items()},
+        mode=str(raw.get("mode") or "check").strip().lower(),
+        study_case=str(sec["study_case"]).strip(),
+        code=code_from_name(element.name),
+        element=element,
+        breakers={"breaker": _ref(sec["breaker"], f"{spec['section']}.breaker")},
+        checks={k: [str(x).strip() for x in (v or [])] for k, v in checks.items()},
         terminals={k: v for k, v in terms.items() if k in spec["roles"]},
         variables=variables,
-        extract_revision=int(sec["extract_revision"]) if sec.get("extract_revision") else None,
-        plots_folder=str(sec.get("plots_folder") or "").strip(),
+        extract_revision=int(adv["extract_revision"]) if adv.get("extract_revision") else None,
+        plots_folder=str(adv.get("plots_folder") or "").strip(),
     )
     validate_config(cfg)
     return cfg
 
 
 def validate_config(cfg: Config) -> None:
-    for label, value in (("study_code", cfg.study_code), ("code", cfg.code)):
-        if not NAME_OK.match(value):
-            hint = re.sub(r"[^A-Za-z0-9_-]+", "-", value).strip("-")
-            raise StudyError(f"Config: {label} '{value}' may only contain A-Z, 0-9, '_' and '-' "
-                             f"(it is used in file names), e.g. '{hint}'. The 'name' field is the "
-                             f"one that must match PowerFactory and may contain spaces.")
+    if not NAME_OK.match(cfg.study_code):
+        raise StudyError(f"Config: advanced.study_code '{cfg.study_code}' may only contain "
+                         f"A-Z, 0-9, '_' and '-' (it is used in file names).")
+    if not cfg.code:
+        raise StudyError(f"Config: name '{cfg.element.name}' has no letters or digits.")
     if cfg.mode not in ("check", "run", "extract", "plots"):
         raise StudyError(f"Config: mode '{cfg.mode}' must be check, run, extract or plots.")
     if not cfg.study_case:
@@ -297,9 +301,9 @@ def validate_config(cfg: Config) -> None:
                 raise StudyError(f"Config: '{n}' is listed in both checks.{seen[n]} and checks.{key}.")
             seen[n] = key
     if cfg.mode == "extract" and not cfg.extract_revision:
-        raise StudyError("Config: mode 'extract' needs extract_revision (e.g. 1 for r01).")
+        raise StudyError("Config: mode 'extract' needs advanced.extract_revision (e.g. 1 for r01).")
     if cfg.mode == "plots" and not cfg.plots_folder:
-        raise StudyError("Config: mode 'plots' needs plots_folder (an existing run folder).")
+        raise StudyError("Config: mode 'plots' needs advanced.plots_folder (an existing run folder).")
     longest = cfg.result_name(20, 99)
     if len(longest) > PF_NAME_MAX:
         raise StudyError(f"Names too long for PowerFactory ({len(longest)} > {PF_NAME_MAX} "
@@ -791,17 +795,26 @@ def _parent_name(obj) -> str:
     return p.loc_name if p is not None else ""
 
 
-def find_unique(app, ref: ObjRef, pf_class: str, label: str):
+def find_unique(app, ref: ObjRef, pf_class: str, label: str, prefer=None, why: str = ""):
+    """One object by name. If the name exists more than once, `prefer` (obj -> bool) picks the one
+    that fits the study (e.g. the breaker connected to the line), so the YAML needs no 'parent'."""
     found = [o for o in app.GetCalcRelevantObjects(f"{ref.name}.{pf_class}") if o.loc_name == ref.name]
     if ref.parent:
         found = [o for o in found if _parent_name(o) == ref.parent]
     if not found:
         where = f" in '{ref.parent}'" if ref.parent else ""
         raise StudyError(f"{label}: no {pf_class} named '{ref.name}'{where} in the active network.")
+    if len(found) > 1 and prefer is not None:
+        fits = [o for o in found if prefer(o)]
+        if len(fits) == 1:
+            return fits[0]
     if len(found) > 1:
-        options = "; ".join(f"parent: \"{_parent_name(o)}\"  ->  {o.GetFullName()}" for o in found)
-        raise StudyError(f"{label}: {len(found)} objects named '{ref.name}'. Add one of these "
-                         f"'parent' lines under {label} in the YAML: {options}")
+        key = label.rsplit(".", 1)[-1]
+        options = "; ".join(f'{key}: {{name: "{ref.name}", parent: "{_parent_name(o)}"}}  ->  '
+                            f"{o.GetFullName()}" for o in found)
+        hint = f" None or several of them are {why}." if why else ""
+        raise StudyError(f"{label}: {len(found)} objects named '{ref.name}'.{hint} Replace the line "
+                         f"in the YAML with one of these: {options}")
     return found[0]
 
 
@@ -816,7 +829,7 @@ def find_any_class(app, ref: ObjRef, classes, label: str):
     if not hits:
         raise StudyError(f"{label}: no {' or '.join(classes)} named '{ref.name}' in the active network.")
     if len(hits) > 1:
-        raise StudyError(f"{label}: '{ref.name}' matches several classes; add 'parent'.")
+        raise StudyError(f"{label}: '{ref.name}' matches several classes; rename one in the model.")
     return hits[0][1]
 
 
@@ -1237,102 +1250,122 @@ def check_study_case(app, cfg: Config, log: Log):
     return case
 
 
-def locate_line_terminals(line, cb_a, cb_b, log: Log, find_bus: bool = True) -> dict:
-    """Line end A/B and busbar A, found by walking the switches (ElmCoup) from each breaker."""
+def nearest_line_end(line, cb):
+    """(hops, breaker terminal on the line side, line terminal) for the line end nearest to cb, or None."""
+    best = None
+    for side in [t for t in terminals_of(cb) if t is not None]:
+        for end in [t for t in terminals_of(line) if t is not None]:
+            p = switch_path(side, end, [cb], closed_only=False)
+            if p is not None and (best is None or len(p) < best[0]):
+                best = (len(p), side, end)
+    return best
+
+
+def locate_line_terminals(app, cfg: Config, line, cb, log: Log) -> dict:
+    """Sending end (next to the breaker), receiving end (the other line end) and busbar A."""
     line_terms = [t for t in terminals_of(line) if t is not None]
     if len(line_terms) != 2:
-        raise StudyError(f"Line '{line.loc_name}' is not connected at both ends; set advanced.terminals.")
-    ids = {id(t): t for t in line_terms}
-
-    def reach(cb):   # for each side of the breaker: hops to each line terminal (walk not through cb_a/cb_b)
-        out = []
-        for side in [t for t in terminals_of(cb) if t is not None]:
-            d = switch_distances(side, [cb_a, cb_b], closed_only=False)
-            out.append((side, {i: d[i][1] for i in ids if i in d}))
-        return out
-
-    hits = []
-    for side, d in reach(cb_a):
-        for i, hops in d.items():
-            hits.append((hops, side, ids[i]))
-    hits.sort(key=lambda h: h[0])
-    if not hits or (len(hits) > 1 and hits[0][0] == hits[1][0] and hits[0][2] is not hits[1][2]):
-        raise _terminal_help("LINE_B", line, cb_a, line_terms, terminals_of(cb_a))
-    _, a_line_side, line_a = hits[0]
+        raise StudyError(f"Line '{line.loc_name}' is not connected at both ends.")
+    near = nearest_line_end(line, cb)
+    if near is None:
+        raise StudyError(f"Breaker '{cb.loc_name}' does not lead to line '{line.loc_name}' through "
+                         f"switches. Check line.breaker.")
+    _, line_side, line_a = near
     line_b = next(t for t in line_terms if t is not line_a)
-    if not any(id(line_b) in d for _, d in reach(cb_b)):
-        raise StudyError(f"Breaker B '{cb_b.loc_name}' is not next to the receiving end of the line "
-                         f"('{line_b.loc_name}'). Check breaker_a / breaker_b, or set advanced.terminals.")
-    a_bus_side = [t for t in terminals_of(cb_a) if t is not None and t is not a_line_side]
-    if len(a_bus_side) != 1:
-        raise _terminal_help("BUS_A", line, cb_a, line_terms, terminals_of(cb_a))
 
-    # the line side of breaker A must reach the line through CLOSED switches, or closing A energises nothing
-    closed = switch_distances(a_line_side, [cb_a, cb_b], closed_only=True)
-    path_closed = id(line_a) in closed
+    want = cfg.terminals["LINE_B"]
+    if want.name != line_b.loc_name or (want.parent and want.parent != _parent_name(line_b)):
+        if want.name == line_a.loc_name:
+            raise StudyError(f"line.receiving_terminal '{want.name}' is the SENDING end of the line "
+                             f"(next to '{cb.loc_name}'). The receiving end is '{line_b.loc_name}' in "
+                             f"'{_parent_name(line_b)}'. Check line.breaker and line.receiving_terminal.")
+        raise StudyError(f"line.receiving_terminal '{want.name}' is not an end of line '{line.loc_name}'. "
+                         f"Its receiving end is '{line_b.loc_name}' in '{_parent_name(line_b)}'.")
 
-    if not find_bus:
-        return {"LINE_A": line_a, "LINE_B": line_b, "path_closed": path_closed}
-    found = switch_distances(a_bus_side[0], [cb_a, cb_b], closed_only=True)
+    path = switch_path(line_side, line_a, [cb], closed_only=True)
+    out = {"LINE_A": line_a, "LINE_B": line_b, "path_closed": path is not None}
+    if "BUS_A" in cfg.terminals:
+        out["BUS_A"] = find_terminal_by_name(app, cfg.terminals["BUS_A"], "advanced.terminals.BUS_A")
+        return out
+    bus_side = next(t for t in terminals_of(cb) if t is not None and t is not line_side)
+    found = switch_distances(bus_side, [cb], closed_only=True)
     bars = sorted((h, t.loc_name, t) for t, h in found.values() if is_busbar(t))
     if not bars:
         walked = ", ".join(t.loc_name for t, _ in found.values())
-        raise StudyError(f"No busbar (ElmTerm usage 'Busbar') found behind breaker A through closed "
-                         f"switches (walked: {walked}). Set advanced.terminals.BUS_A.")
+        raise StudyError(f"No busbar (ElmTerm usage 'Busbar') found behind '{cb.loc_name}' through "
+                         f"closed switches (walked: {walked}). Set advanced.terminals.BUS_A.")
     nearest = [b for b in bars if b[0] == bars[0][0]]
     if len(nearest) > 1:
-        log.warn("Breaker A reaches several busbars through closed switches (coupled): "
+        log.warn(f"'{cb.loc_name}' reaches several busbars through closed switches (coupled): "
                  + ", ".join(b[1] for b in nearest) + f". Recording at '{nearest[0][1]}'.")
-    return {"LINE_A": line_a, "LINE_B": line_b, "BUS_A": nearest[0][2], "path_closed": path_closed}
+    out["BUS_A"] = nearest[0][2]
+    return out
+
+
+def report_receiving_end(term, line, log: Log) -> list:
+    """What the receiving end reaches through CLOSED switches: should be nothing (line open-ended)."""
+    reached = switch_distances(term, [], closed_only=True)
+    found = []
+    for t, _ in reached.values():
+        if t is not term and is_busbar(t):
+            found.append(f"busbar {t.loc_name}")
+        try:
+            cubicles = t.GetContents("*.StaCubic")
+        except Exception:
+            continue
+        for cub in cubicles:
+            elm = _get(cub, "obj_id")
+            if elm is None or elm is line or elm.GetClassName() == "ElmCoup":
+                continue
+            if not int(_get(elm, "outserv")):
+                found.append(f"{elm.loc_name}.{elm.GetClassName()}")
+    if found:
+        log.warn(f"Receiving end '{term.loc_name}' reaches these through closed switches: "
+                 + ", ".join(found) + ". The line is then not open-ended (is breaker B closed?).")
+    else:
+        log.info(f"Receiving end '{term.loc_name}': open-ended (nothing reached through closed switches).")
+    return found
 
 
 def setup_line(app, cfg: Config, log: Log) -> Setup:
-    line = find_unique(app, cfg.element, "ElmLne", "line")
-    cb_a = find_unique(app, cfg.breakers["breaker_a"], "ElmCoup", "breaker_a")
-    cb_b = find_unique(app, cfg.breakers["breaker_b"], "ElmCoup", "breaker_b")
-    if cb_a is cb_b:
-        raise StudyError("breaker_a and breaker_b are the same object.")
-    log.info(f"Line:                    {line.GetFullName()}")
-    log.info(f"Breaker A (swept):       {cb_a.GetFullName()}")
-    log.info(f"Breaker B (stays open):  {cb_b.GetFullName()}")
+    line = find_unique(app, cfg.element, "ElmLne", "line.name")
+    cb = find_unique(app, cfg.breakers["breaker"], "ElmCoup", "line.breaker",
+                     prefer=lambda o: nearest_line_end(line, o) is not None,
+                     why=f"connected to line '{line.loc_name}'")
+    log.info(f"Line:            {line.GetFullName()}")
+    log.info(f"Breaker (swept): {cb.GetFullName()}")
 
-    auto = locate_line_terminals(line, cb_a, cb_b, log, find_bus="BUS_A" not in cfg.terminals)
-    terms = {r: auto[r] for r in cfg.roles if r in auto}
-    for r, ref in cfg.terminals.items():
-        terms[r] = find_terminal_by_name(app, ref, f"advanced.terminals.{r}")
-        if r in auto and auto[r] is not terms[r]:
-            log.warn(f"advanced.terminals.{r} = '{terms[r].GetFullName()}' differs from the terminal "
-                     f"found automatically ('{auto[r].GetFullName()}'). Using the config value.")
-        elif r in auto:
-            log.info(f"advanced.terminals.{r} matches the terminal found automatically.")
+    auto = locate_line_terminals(app, cfg, line, cb, log)
     roles = cfg.roles
+    terms = {r: auto[r] for r in roles}
     if len({id(terms[r]) for r in roles}) != len(roles):
-        raise StudyError("Two recording locations resolve to the same terminal; set advanced.terminals.")
+        raise StudyError("Busbar A and the receiving end are the same terminal; check the config.")
     log.info("Recording locations:")
     for r in roles:
         log.info(f"  {r:<6} = {terms[r].GetFullName()}  ({ROLE_LABELS[r]})")
 
-    wants = {cb_a: "open", cb_b: "open"}
+    wants = {cb: "open"}
     set_breakers(wants, log)
-    checks = network_state_check(app, cfg, [line, cb_a, cb_b, *terms.values()], wants, log)
+    checks = network_state_check(app, cfg, [line, cb, *terms.values()], wants, log)
     path = {"object": auto["LINE_A"].GetFullName(), "ok": auto["path_closed"],
-            "check": f"switches {cb_a.loc_name} -> line end {auto['LINE_A'].loc_name}",
+            "check": f"switches {cb.loc_name} -> line end {auto['LINE_A'].loc_name}",
             "expected": "closed", "actual": "closed" if auto["path_closed"] else "OPEN",
-            "note": "" if auto["path_closed"] else "closing breaker A would not energise the line"}
-    log.table("Line side of breaker A:", [path])
+            "note": "" if auto["path_closed"] else "closing the breaker would not energise the line"}
+    log.table("Line side of the breaker:", [path])
     checks.append(path)
+    receiving = report_receiving_end(terms["LINE_B"], line, log)
     raise_if_failed(checks, "network state")
 
     channels = [c for r in roles for c in voltage_channels(cfg, r, terms[r])]
     unom = {r: float(_get(terms[r], "uknom")) for r in roles}
     return Setup(
-        title=f"{cfg.code} energisation: closing-instant sweep of breaker A",
-        xlabel="Breaker A closing instant (ms)", switched=cb_a, roles=roles,
+        title=f"{cfg.element.name} energisation: closing-instant sweep of {cb.loc_name}",
+        xlabel=f"{cb.loc_name} closing instant (ms)", switched=cb, roles=roles,
         channels=channels, unom=unom,
-        record={"line": line.GetFullName(), "breaker_a_switched": cb_a.GetFullName(),
-                "breaker_b_open": cb_b.GetFullName(), "line_end_a": auto["LINE_A"].GetFullName(),
+        record={"line": line.GetFullName(), "breaker_switched": cb.GetFullName(),
+                "line_end_sending": auto["LINE_A"].GetFullName(),
                 "locations": {r: {"terminal": terms[r].GetFullName(), "unom_kv": unom[r]} for r in roles},
-                "network_state_checks": checks})
+                "network_state_checks": checks, "receiving_end_reaches": receiving})
 
 
 # ---- transformer specifics ---------------------------------------------------
@@ -1502,8 +1535,13 @@ def set_lowest_mv_tap(app, trf, breaker, mv_term, log: Log) -> list:
 
 
 def setup_transformer(app, cfg: Config, log: Log) -> Setup:
-    trf = find_any_class(app, cfg.element, ("ElmTr3", "ElmTr2"), "transformer")
-    cb = find_unique(app, cfg.breakers["breaker"], "ElmCoup", "breaker")
+    trf = find_any_class(app, cfg.element, ("ElmTr3", "ElmTr2"), "transformer.name")
+    hv = terminal_at(trf, TRF_SIDES[trf.GetClassName()]["HV"])
+    cb = find_unique(app, cfg.breakers["breaker"], "ElmCoup", "transformer.breaker",
+                     prefer=lambda o: hv is not None and any(
+                         switch_path(t, hv, [o], closed_only=False) is not None
+                         for t in terminals_of(o) if t is not None),
+                     why=f"connected to the HV side of '{trf.loc_name}'")
     cls = trf.GetClassName()
     log.info(f"Transformer: {trf.GetFullName()} ({cls})")
     log.info(f"Breaker:     {cb.GetFullName()}")
@@ -1556,7 +1594,7 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
         channels += current_channels(cfg, r, trf, sides[r])
     unom = {r: float(_get(terms[r], "uknom")) for r in roles}
     return Setup(
-        title=f"{cfg.code} energisation: closing-instant sweep of {cb.loc_name}",
+        title=f"{cfg.element.name} energisation: closing-instant sweep of {cb.loc_name}",
         xlabel=f"{cb.loc_name} closing instant (ms)", switched=cb, roles=roles,
         channels=channels, unom=unom,
         record={"transformer": trf.GetFullName(), "breaker_switched": cb.GetFullName(),
@@ -1608,7 +1646,7 @@ def write_json(path: Path, data: dict, first: bool = False) -> None:
 
 def event_title(cfg: Config, setup_or_name, ms: int, rev: int) -> str:
     name = setup_or_name if isinstance(setup_or_name, str) else setup_or_name.switched.loc_name
-    return f"{cfg.code}: {name} closing at {ms} ms (r{rev:02d})"
+    return f"{cfg.element.name}: {name} closing at {ms} ms (r{rev:02d})"
 
 
 def sweep(app, cfg: Config, log: Log, extract_only: bool = False) -> Path:
@@ -1763,7 +1801,7 @@ def replot(cfg: Config, log: Log) -> Path:
         switched = (meta.get("breaker_a_switched") or meta.get("breaker_switched") or "").rsplit("\\", 1)[-1]
         switched = switched.rsplit(".", 1)[0]
     name = switched or "breaker"
-    title = f"{cfg.code} energisation: closing-instant sweep of {name}"
+    title = f"{cfg.element.name} energisation: closing-instant sweep of {name}"
     xlabel = f"{name} closing instant (ms)"
     sub = f"Peak instantaneous voltage | step {STEP_S * 1e6:g} µs | r{rev:02d} (replotted)"
     plot_sweep(rows, xlabel, title, sub, out / f"{peaks[0].stem}_closing-sweep.png")

@@ -23,23 +23,30 @@ def short_simulation(monkeypatch):
     monkeypatch.setattr(bs, "PLOT_WINDOW_MS", (-20.0, 150.0))
 
 
-def raw_config(tmp_path, run="line", line=None, trf=None, **top):
+MOVED_TO_TOP = ("mode",)
+MOVED_TO_ADVANCED = ("extract_revision", "plots_folder")
+
+
+def raw_config(tmp_path, run="line", line=None, trf=None, advanced=None, **top):
     raw = {
-        "run": run, "study_code": "MAG", "output_root": str(tmp_path / "out"),
-        "line_energisation": {
-            "mode": "run", "study_case": "Line energisation case",
-            "line": {"code": "DIM-LLS-W", "name": "Line 1"},
-            "breaker_a": {"name": "CB_A"}, "breaker_b": {"name": "CB_B"},
-            "checks": {"in_service": [], "out_of_service": [], "closed": [], "open": []},
-        },
-        "trf_energisation": {
-            "mode": "run", "study_case": "Transformer energisation case",
-            "transformer": {"code": "LLS-TR413", "name": "LLS TR413"},
-            "breaker": {"name": "TR413_VS380"}, "checks": {},
-        },
+        "run": run, "mode": "run", "output_root": str(tmp_path / "out"),
+        "line": {"study_case": "Line energisation case", "name": "Line 1", "breaker": "CB_A",
+                 "receiving_terminal": "LINEB_T"},
+        "transformer": {"study_case": "Transformer energisation case", "name": "LLS TR413",
+                        "breaker": "TR413_VS380"},
+        "advanced": {"study_code": "MAG", "checks": {"line": {}, "transformer": {}}},
     }
-    raw["line_energisation"].update(line or {})
-    raw["trf_energisation"].update(trf or {})
+    for study, extra in (("line", line), ("transformer", trf)):
+        for k, v in (extra or {}).items():
+            if k in MOVED_TO_TOP:
+                raw[k] = v
+            elif k in MOVED_TO_ADVANCED:
+                raw["advanced"][k] = v
+            elif k == "checks":
+                raw["advanced"]["checks"][study] = v
+            else:
+                raw[study][k] = v
+    raw["advanced"].update(advanced or {})
     raw.update(top)
     return raw
 
@@ -65,8 +72,9 @@ def rows_of(path):
 
 def test_names(tmp_path):
     cfg = cfg_for(tmp_path)
-    assert cfg.event_name(7) == "MAG_OHL_DIM-LLS-W_T07"
-    assert cfg.result_name(20, 3) == "MAG_OHL_DIM-LLS-W_T20_r03"
+    assert cfg.event_name(7) == "MAG_OHL_Line-1_T07" and cfg.code == "Line-1"
+    assert bs.code_from_name("VVL-EOS380 P") == "VVL-EOS380-P" and bs.code_from_name("VVL TR421") == "VVL-TR421"
+    assert cfg.result_name(20, 3) == "MAG_OHL_Line-1_T20_r03"
     assert cfg.closing_time_s(13) == pytest.approx(0.013)
     t = cfg_for(tmp_path, "transformer")
     assert t.event_name(0) == "MAG_TRF_LLS-TR413_T00" and t.roles == ("HV", "MV")
@@ -85,18 +93,19 @@ def test_real_settings_are_the_agreed_ones():
 
 
 @pytest.mark.parametrize("kw, msg", [
-    (dict(study_code="MAG 2"), "may only contain"),
-    (dict(line={"line": {"code": "VVL TR421", "name": "L"}}), "e.g. 'VVL-TR421'"),
+    (dict(advanced={"study_code": "MAG 2"}), "may only contain"),
     (dict(run="cable"), "'run' must be"),
     (dict(line={"mode": "go"}), "mode"),
-    (dict(line={"line": {"code": "X" * 30, "name": "L"}}), "too long"),
+    (dict(line={"name": "X" * 40}), "too long"),
     (dict(line={"checks": {"open": ["CB_X"]}}), "Name.Class"),
     (dict(line={"checks": {"closed": ["Load X.ElmLod"]}}), "must be an ElmCoup"),
     (dict(line={"checks": {"open": ["CB_X.ElmCoup"], "closed": ["CB_X.ElmCoup"]}}), "both"),
     (dict(line={"checks": {"maybe": []}}), "checks keys"),
     (dict(line={"mode": "extract"}), "extract_revision"),
     (dict(line={"study_case": ""}), "study_case"),
-    (dict(line={"breaker_b": {"name": ""}}), "breaker_b"),
+    (dict(line={"breaker": ""}), "line.breaker is empty"),
+    (dict(line={"receiving_terminal": ""}), "receiving_terminal"),
+    (dict(line={"name": "  "}), "line.name"),
 ])
 def test_config_rejects(tmp_path, kw, msg):
     run_ = kw.pop("run", "line")
@@ -106,7 +115,7 @@ def test_config_rejects(tmp_path, kw, msg):
 
 def test_only_selected_study_is_validated(tmp_path):
     raw = raw_config(tmp_path, "line")
-    raw["trf_energisation"]["transformer"] = {"code": "bad code!", "name": ""}
+    raw["transformer"]["name"] = ""
     bs.parse_config(raw)                                   # line run ignores the trf section
     with pytest.raises(bs.StudyError):
         bs.parse_config(raw, study_override="transformer")
@@ -116,26 +125,24 @@ def test_yaml_template_parses_for_both_studies():
     import yaml
     raw = yaml.safe_load((ROOT / "blackstart.yaml").read_text(encoding="utf-8"))
     line = bs.parse_config(raw)
-    assert line.study == "line" and line.mode == "check"
-    assert line.element.name == "VVL-EOS380 P"
-    assert line.breakers["breaker_a"] == bs.ObjRef("RA6_VSA", "Eemshaven Oudeschip 380")
-    assert line.breakers["breaker_b"].name == "EOSP_VS"
-    assert line.terminals["LINE_B"] == bs.ObjRef("Terminal(27)", "VVL380")
+    assert line.study == "line" and line.mode == "check" and line.study_code == "MAG"
+    assert line.element.name == "VVL-EOS380 P" and line.code == "VVL-EOS380-P"
+    assert line.breakers["breaker"].name == "RA6_VSA"
+    assert line.terminals["LINE_B"].name == "Terminal(27)"
     trf = bs.parse_config(raw, study_override="transformer")
     assert trf.element.name == "VVL TR421" and trf.breakers["breaker"].name == "TR421_VS380"
-    assert trf.terminals == {}
+    assert trf.code == "VVL-TR421" and trf.terminals == {}
     assert trf.variables["I_kA"] == "m:i"
 
 
 def test_yaml_marks_every_user_field():
     text = (ROOT / "blackstart.yaml").read_text(encoding="utf-8")
-    for key in ("run:", "study_code:", "output_root:", "mode:", "study_case:", "code:",
-                'name: "RA6_VSA"', 'name: "EOSP_VS"', 'name: "TR421_VS380"', "checks:"):
-        lines = [l for l in text.splitlines() if l.strip().startswith(key)]
+    top = text.split("ADVANCED")[0]
+    for key in ("run:", "mode:", "output_root:", "study_case:", "name:", "breaker:", "receiving_terminal:"):
+        lines = [l for l in top.splitlines() if l.strip().startswith(key)]
         assert lines and all("<-- EDIT" in l for l in lines), key
+    assert "parent" not in text
 
-
-# ================================================================ pure logic
 
 def test_peak_from_extremes():
     assert bs.peak_from_extremes(1.2, 0.1, -1.5, 0.2) == (1.5, -1.5, 0.2)
@@ -201,7 +208,7 @@ def test_next_revision_uses_disk_and_pf(tmp_path):
     cfg = cfg_for(tmp_path)
     assert bs.next_revision(cfg, []) == 1
     (cfg.element_folder / "r04_20261215-000000_dt050u").mkdir(parents=True)
-    assert bs.next_revision(cfg, ["MAG_OHL_DIM-LLS-W_T00_r06", "other_r09"]) == 7
+    assert bs.next_revision(cfg, ["MAG_OHL_Line-1_T00_r06", "other_r09"]) == 7
     assert bs.next_revision(cfg, []) == 5
 
 
@@ -248,11 +255,11 @@ def test_line_full_sweep(tmp_path):
     res = app.case.GetContents("*.ElmRes")
     assert [r.loc_name for r in res] == [cfg.result_name(ms, 1) for ms in range(21)]
     assert len(res[0].vars) == 2 * 4 * 3
-    assert app.cb_b.GetAttribute("on_off") == 0 and app.cb_a.GetAttribute("on_off") == 0
+    assert app.cb_a.GetAttribute("on_off") == 0
     assert app.calls == ["ComInc", "ComSim"] * 21
 
     assert folder.name.startswith("r01_") and folder.name.endswith("_dt200u")
-    p = "MAG_OHL_DIM-LLS-W_r01"
+    p = "MAG_OHL_Line-1_r01"
     rows = rows_of(folder / f"{p}_peaks.csv")
     assert [int(r["closing_ms"]) for r in rows] == list(range(21))
     assert all(r["kV_pu_check"] == "OK" for r in rows)
@@ -266,7 +273,7 @@ def test_line_full_sweep(tmp_path):
     assert set(meta["locations"]) == {"BUS_A", "LINE_B"}
     assert meta["locations"]["BUS_A"]["terminal"].endswith("BB1_T.ElmTerm")
     assert meta["locations"]["LINE_B"]["terminal"].endswith("LINEB_T.ElmTerm")
-    assert meta["line_end_a"].endswith("LINEA_T.ElmTerm")
+    assert meta["line_end_sending"].endswith("LINEA_T.ElmTerm")
     assert all(c["ok"] for c in meta["network_state_checks"])
     assert all(r["ok"] is not False for r in meta["emt_settings"])
     assert "Done in" in (folder / f"{p}_log.txt").read_text()
@@ -276,7 +283,7 @@ def test_line_peaks_match_waveforms(tmp_path):
     app = FakeApp()
     cfg = cfg_for(tmp_path)
     folder = run(app, cfg)
-    rows = {int(r["closing_ms"]): r for r in rows_of(folder / "MAG_OHL_DIM-LLS-W_r01_peaks.csv")}
+    rows = {int(r["closing_ms"]): r for r in rows_of(folder / "MAG_OHL_Line-1_r01_peaks.csv")}
     names = {"m:u": "Vpg_{}_pu", "m:ul": "Vll_{}_pu", "m:U": "Vpg_{}_kV", "m:Ul": "Vll_{}_kV"}
     for ms in (0, 7, 10, 20):
         res = app.case.GetContents(f"{cfg.result_name(ms, 1)}.ElmRes")[0]
@@ -315,7 +322,7 @@ def test_line_check_mode_leaves_no_results(tmp_path):
     assert app.case.GetContents("*.ElmRes") == []
     assert len(app.events.GetContents("*.EvtSwitch")) == 21
     assert app.sim.GetAttribute("tstop") == pytest.approx(bs.T_STOP_S)
-    assert app.cb_a.GetAttribute("on_off") == 0 and app.cb_b.GetAttribute("on_off") == 0
+    assert app.cb_a.GetAttribute("on_off") == 0
 
 
 def test_wrong_study_case_stops(tmp_path):
@@ -358,28 +365,50 @@ def test_foreign_event_blocks_run(tmp_path):
 
 def test_duplicate_line_name_needs_parent(tmp_path):
     app = FakeApp(extra_line=True)
-    with pytest.raises(bs.StudyError, match='parent: "Grid"') as exc:
+    with pytest.raises(bs.StudyError, match='name: "Line 1", parent: "Grid"'):
         run(app, cfg_for(tmp_path))
-    assert "under line in the YAML" in str(exc.value)
-    run(app, cfg_for(tmp_path, line={"line": {"code": "DIM-LLS-W", "name": "Line 1", "parent": "Grid"}}))
+    run(app, cfg_for(tmp_path, line={"name": {"name": "Line 1", "parent": "Grid"}}))
+
+
+def test_duplicate_breaker_name_resolved_by_connection(tmp_path):
+    app = FakeApp()
+    elsewhere = FakeObj("Other 220", "ElmSubstat", app.grid)
+    twin = FakeObj("CB_A", "ElmCoup", elsewhere, on_off=1)        # same name, another substation
+    app.connect(twin, "bus1", app.term("T220_1")); app.connect(twin, "bus2", app.term("T220_2"))
+    app.network.append(twin)
+    lg = log()
+    bs.check(app, cfg_for(tmp_path), lg)
+    assert any("Breaker (swept)" in l and "Grid.ElmNet\\CB_A" in l for l in lg.lines)
+    assert twin.GetAttribute("on_off") == 1                       # the other one is untouched
 
 
 def test_terminal_override(tmp_path):
     app = FakeApp()
-    app.sra._attrs["on_off"] = 0                      # breaker A reaches no busbar through closed switches
+    app.sra._attrs["on_off"] = 0                      # breaker reaches no busbar through closed switches
     with pytest.raises(bs.StudyError, match="advanced.terminals.BUS_A"):
         run(app, cfg_for(tmp_path))
-    raw = raw_config(tmp_path, advanced={"terminals": {"BUS_A": "BB2_T"}})
-    folder = run(app, bs.parse_config(raw))
+    folder = run(app, cfg_for(tmp_path, advanced={"terminals": {"BUS_A": "BB2_T"}}))
     meta = json.loads(next(folder.glob("*_run.json")).read_text())
     assert meta["locations"]["BUS_A"]["terminal"].endswith("BB2_T.ElmTerm")
 
 
-def test_terminal_override_with_parent_matches_auto(tmp_path):
-    raw = raw_config(tmp_path, advanced={"terminals": {"LINE_B": {"name": "LINEB_T", "parent": "Grid"}}})
+def test_receiving_terminal_must_be_the_far_line_end(tmp_path):
+    with pytest.raises(bs.StudyError, match="SENDING end"):
+        bs.check(FakeApp(), cfg_for(tmp_path, line={"receiving_terminal": "LINEA_T"}), log())
+    with pytest.raises(bs.StudyError, match="receiving end is 'LINEB_T'"):
+        bs.check(FakeApp(), cfg_for(tmp_path, line={"receiving_terminal": "NB1_T"}), log())
+
+
+def test_receiving_end_closed_onto_busbar_warns(tmp_path):
+    app = FakeApp()
     lg = log()
-    bs.check(FakeApp(), bs.parse_config(raw), lg)
-    assert any("advanced.terminals.LINE_B matches" in l for l in lg.lines)
+    bs.check(app, cfg_for(tmp_path), lg)
+    assert any("open-ended" in l for l in lg.lines)
+    app.cb_b._attrs["on_off"] = 1
+    lg = log()
+    bs.check(app, cfg_for(tmp_path), lg)
+    assert any("not open-ended" in l and "busbar BUSB_T" in l for l in lg.lines)
+    assert app.cb_b.GetAttribute("on_off") == 1                   # the script never touches breaker B
 
 
 def test_busbar_found_through_selector_disconnectors(tmp_path):
@@ -402,13 +431,11 @@ def test_line_disconnector_open_stops(tmp_path):
     assert app.calls == []
 
 
-def test_breakers_swapped_are_detected(tmp_path):
+def test_breaker_not_on_the_line_stops(tmp_path):
     app = FakeApp()
-    other = app.branch("CB_Y", "ElmCoup", app.term("Y1_T"), app.term("Y2_T"), on_off=0)
-    app.network.append(other)
-    raw = raw_config(tmp_path, line={"breaker_b": {"name": "CB_Y"}})
-    with pytest.raises(bs.StudyError, match="not next to the receiving end"):
-        bs.check(app, bs.parse_config(raw), log())
+    app.network.append(app.branch("CB_Y", "ElmCoup", app.term("Y1_T"), app.term("Y2_T"), on_off=0))
+    with pytest.raises(bs.StudyError, match="does not lead to line"):
+        bs.check(app, cfg_for(tmp_path, line={"breaker": "CB_Y"}), log())
 
 
 def test_config_state_checks(tmp_path):

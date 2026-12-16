@@ -248,7 +248,7 @@ class FakeApp:
             self.sl_a = branch("A_SL", "ElmCoup", na2, line_a, on_off=1)
             self.line = branch("Line 1", "ElmLne", line_a, line_b)
             self.sl_b = branch("B_SL", "ElmCoup", line_b, nb1, on_off=1)
-            self.cb_b = branch("CB_B", "ElmCoup", nb1, nb2, on_off=1)
+            self.cb_b = branch("CB_B", "ElmCoup", nb1, nb2, on_off=0)
             self.sr_b = branch("B_SRA", "ElmCoup", nb2, bus_b, on_off=1)
             self.cb_x = branch("CB_X", "ElmCoup", bus_b, x, on_off=0)
             self.load = FakeObj("Load X", "ElmLod", self.grid, outserv=1)

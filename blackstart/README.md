@@ -18,16 +18,21 @@ Status: line and transformer studies written and tested against a simulated Powe
 
 ## How to run
 
-1. In PowerFactory, create and activate the study case (one per study: e.g.
-   "Line energisation case", "Transformer energisation case").
+1. In PowerFactory, create the study case yourself (one for the line, one for the
+   transformer) and activate it.
 2. Create a ComPython object in it pointing at `blackstart.py`.
-3. In `blackstart.yaml` set `run: line` or `run: transformer` and fill in every `<-- EDIT`
-   line of that study's section. (Alternatively give the ComPython object a string input
-   parameter `study` = `line` / `transformer`; it overrides `run:`.)
-4. Run with `mode: check`. Everything is set up and checked, and a short EMT run proves
-   the result variables exist. Nothing is simulated for real and nothing is written to disk.
-   Read the output window.
-5. Save the project (Ctrl+S), set `mode: run`, run again.
+3. In `blackstart.yaml` set `run: line` or `run: transformer` and fill in the `<-- EDIT`
+   lines: study case name, element name, breaker (and for the line, the receiving-end
+   terminal). Names exactly as in PowerFactory; spaces are fine.
+4. Run with `mode: check`. The script creates the 21 switch events, sets up and checks
+   everything, and does a short EMT run to prove the result variables exist. Nothing is
+   written to disk. Read the output window.
+5. Save the project (Ctrl+S), set `mode: run`, run again. Event by event it simulates,
+   writes the CSV rows and the plot, and prints the elapsed time, until all 21 are done.
+
+If a name exists more than once in the network (e.g. two `RA6_VSA` breakers), the
+script takes the one connected to the line or transformer. Only if it still cannot
+decide does it stop and print the exact line to paste into the YAML.
 
 ## Fixed in the code (agreed, not in the YAML)
 
@@ -47,22 +52,21 @@ is missing the script warns and asks you to check it by hand.
 ## Line energisation (`run: line`)
 
 ```
-busbar A (BUS_A) -[selector disc.]-[breaker A]-[line disc.]- line end A ===== line ===== LINE_B -[breaker B]- busbar B
-                                    swept 0-20 ms                                    (junction node)  stays OPEN
+busbar A -[selector disc.]-[breaker]-[line disc.]- line ===== receiving_terminal (junction node)
+                          swept 0-20 ms                       open end, nothing closed beyond it
 ```
-- Breaker A energises the line; breaker B stays open for the whole run (it closes in a
-  later step). Sets both breakers open before the sweep (the only model changes besides
-  events/results).
-- Records phase-to-ground and line-to-line voltages, p.u. and kV, at busbar A (BUS_A)
-  and at the receiving-end junction node of the line (LINE_B): 24 channels.
-- Finds both terminals by itself by walking the substation switches (ElmCoup) from each
-  breaker: BUS_A is the nearest terminal with usage "Busbar" reached through closed
-  switches; LINE_B is the line end on breaker B's side. If both busbars are coupled the
-  first is used, with a warning. Override with `advanced.terminals` if needed, as a name
-  or as `{name, parent}` (terminal names such as `Terminal(27)` repeat across substations);
-  the log says whether the override matches what was found automatically.
-- Stops if a switch between breaker A and the line is open (closing A would not
-  energise the line), or if breaker B is not on the receiving end of the line.
+- The breaker closes and energises the line. Nothing is closed at the receiving end: an
+  open-ended line gives the same result as closing breaker B onto an empty busbar.
+- Records phase-to-ground and line-to-line voltages, p.u. and kV, at the sending busbar
+  (BUS_A) and at `receiving_terminal` (LINE_B): 24 channels.
+- Sets the breaker open before the sweep (the only model change besides events/results).
+- Busbar A is found by itself: the nearest terminal with usage "Busbar" behind the breaker
+  through closed switches. If both busbars are coupled the first is used, with a warning.
+  Override with `advanced.terminals.BUS_A` if needed.
+- Stops if `receiving_terminal` is not the far end of the line (it prints the right name),
+  or if a switch between the breaker and the line is open.
+- Warns if the receiving end reaches a busbar or anything in service through closed
+  switches (the line would not be open-ended).
 
 ## Transformer energisation (`run: transformer`)
 
@@ -128,7 +132,7 @@ and the HV and MV winding currents (kA, `m:i:bushv` / `m:i:busmv`).
 | Study cases | Copied from one defined base case with all study elements de-energised |
 | Steps | One step = one switching operation. One study case per study; all 21 events and result files live in it |
 | Transformer step | Close the HV breaker only; MV and LV breakers open |
-| Line energisation | Breaker A (sending end, source side) is swept and energises the line; breaker B (receiving end) stays open (closed in a later step) |
+| Line energisation | The sending-end breaker is swept and energises the line; the receiving end stays open and is recorded at its junction node |
 | Sweep | 21 closing instants, 0–20 ms in 1 ms steps, all three poles together, no options |
 | Recording | Phase voltages (phase-to-ground and line-to-line) and phase currents at the HV and MV busbars for transformer steps, and at busbar A and the receiving-end junction node of the line (BUS_A, LINE_B) for lines; lines record voltages only |
 | Limit | 1.56 p.u. on every voltage channel (HV and MV, phase-to-ground and line-to-line) |

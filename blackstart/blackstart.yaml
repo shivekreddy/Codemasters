@@ -1,97 +1,54 @@
 # =============================================================================
-#  Black-start energisation studies: the ONLY file to edit
-#  Code: blackstart.py (same folder). Do not edit the code.
+#  Black-start energisation studies: the only file you edit.
+#  Fill in the lines marked  <-- EDIT. Everything else is handled by blackstart.py.
 #
-#  Every line marked  <-- EDIT  is yours to fill in. Leave everything else alone.
-#  Fixed in the code (agreed for Magnum): 5 s stop, 50 µs step, start -0.1 s,
-#  closing instants 0-20 ms, limit 1.56 p.u., residual flux +0.70/-0.35/-0.35 p.u.,
-#  and all EMT settings (checked and corrected by the script).
+#  Fixed in the code: 21 closing instants 0-20 ms (one switch event and one result
+#  file each), 5 s simulation, 50 µs step, limit 1.56 p.u., residual flux
+#  +0.70/-0.35/-0.35 p.u., all EMT settings checked and corrected.
+#
+#  Before you run: create the study case yourself and ACTIVATE it. The script puts
+#  its 21 switch events and result files in that study case and nowhere else.
 # =============================================================================
 
-run: line                 # <-- EDIT  which study to run: line | transformer
-                          #           (a ComPython input parameter "study" overrides this)
-
-study_code: MAG           # <-- EDIT  first field of every generated name (A-Z, 0-9, _ -)
+run: line                 # <-- EDIT  which study: line | transformer
+mode: check               # <-- EDIT  check first, then run
 output_root: 'C:\Users\SHIRED\OneDrive - DNV\Projects\TenneT Blackstart Northern Netherlands\Automation\Results'   # <-- EDIT
 
+line:
+  study_case: "Line energisation"         # <-- EDIT  name of your line study case
+  name: "VVL-EOS380 P"                    # <-- EDIT  the line (ElmLne)
+  breaker: "RA6_VSA"                      # <-- EDIT  sending-end breaker, closed by the 21 events
+  receiving_terminal: "Terminal(27)"      # <-- EDIT  junction node at the far end of the line
 
-# -----------------------------------------------------------------------------
-#  Line energisation
-#    busbar A (source) --[breaker A]-- line ==== receiving-end node --[breaker B]-- busbar B
-#    Breaker A is closed by the 21 events and energises the line; breaker B stays
-#    OPEN (it closes in a later step). Recorded: busbar A and the receiving-end
-#    junction node of the line. Both are found automatically through the switches.
-# -----------------------------------------------------------------------------
-line_energisation:
-  mode: check                       # <-- EDIT  check first, then run   (check | run | extract | plots)
-  study_case: "Base Case"           # <-- EDIT  must be the ACTIVE study case
-
-  line:
-    code: VVL-EOS380P               # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
-    name: "VVL-EOS380 P"            # <-- EDIT  ElmLne name exactly as in PowerFactory
-    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
-
-  breaker_a:                        # sending end, source side, swept 0-20 ms (ElmCoup)
-    name: "RA6_VSA"                 # <-- EDIT
-    parent: "Eemshaven Oudeschip 380"   # <-- EDIT  only if the name exists twice: the folder/substation it sits in
-  breaker_b:                        # receiving end, stays open (ElmCoup)
-    name: "EOSP_VS"                 # <-- EDIT
-    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
-
-  checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
-    in_service: []                  #   e.g. ["FL4 - ENGIE.ElmSym"]
-    out_of_service: []              #   e.g. ["DIM-LLS380 Z.ElmLne"]
-    closed: []                      #   e.g. ["LLS380-FL4.ElmCoup"]
-    open: []                        #   e.g. ["DIM TR405_VS380.ElmCoup"]
-
-  extract_revision:                 # only for mode extract: e.g. 1 to re-read r01
-  plots_folder: ""                  # only for mode plots: run folder, e.g. r01_20261215-101500_dt050u
-
-
-# -----------------------------------------------------------------------------
-#  Transformer energisation
-#    source busbar --[breaker]-- transformer (nothing connected on MV / LV)
-#    The script sets residual flux, checks stray capacitance and sets the tap to
-#    the position that gives the lowest MV voltage, then closes the breaker 21 times.
-# -----------------------------------------------------------------------------
-trf_energisation:
-  mode: check                       # <-- EDIT  check first, then run   (check | run | extract | plots)
-  study_case: "Base Case"           # <-- EDIT  must be the ACTIVE study case
-
-  transformer:
-    code: VVL-TR421                 # <-- EDIT  short code for file names: no spaces (A-Z 0-9 _ -)
-    name: "VVL TR421"               # <-- EDIT  ElmTr3 / ElmTr2 name exactly as in PowerFactory
-    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
-
-  breaker:                          # closes to energise the transformer (ElmCoup)
-    name: "TR421_VS380"             # <-- EDIT
-    parent: ""                      # <-- EDIT  only if the name exists twice: the folder/substation it sits in
-
-  checks:                           # <-- EDIT  extra state checks, written as "Name.Class"
-    in_service: []
-    out_of_service: []
-    closed: []
-    open: []
-
-  extract_revision:                 # only for mode extract
-  plots_folder: ""                  # only for mode plots
+transformer:
+  study_case: "Transformer energisation"  # <-- EDIT  name of your transformer study case
+  name: "VVL TR421"                       # <-- EDIT  the transformer (ElmTr3 / ElmTr2)
+  breaker: "TR421_VS380"                  # <-- EDIT  HV breaker, closed by the 21 events
 
 
 # =============================================================================
-#  ADVANCED: do not change unless a check tells you to.
+#  ADVANCED: leave as it is unless the script tells you to change something.
 # =============================================================================
 advanced:
-  # PowerFactory result variable names (phase suffix :A/:B/:C is added by the code)
+  study_code: MAG                # first part of every event / result / file name
+
+  # Extra state checks before anything runs, written as "Name.Class", e.g.
+  #   line: {in_service: ["FL4 - ENGIE.ElmSym"], open: ["DIM TR405_VS380.ElmCoup"]}
+  # Keys: in_service, out_of_service, closed, open.
+  checks:
+    line: {}
+    transformer: {}
+
+  extract_revision:              # mode extract: revision to re-read, e.g. 1 for r01
+  plots_folder: ""               # mode plots: run folder, e.g. r01_20261215-101500_dt050u
+
+  # PowerFactory result variables (the code adds :A/:B/:C)
   variables:
     Vpg_pu: "m:u"
     Vll_pu: "m:ul"
     Vpg_kV: "m:U"
     Vll_kV: "m:Ul"
-    I_kA: "m:i"          # transformer winding current, used as m:i:bushv:A etc.
+    I_kA: "m:i"
 
-  # Recording terminals are found automatically. Only if the check cannot find
-  # them: line -> BUS_A, LINE_B; transformer -> HV, MV (ElmTerm names).
-  terminals:
-    LINE_B:                        # receiving end of VVL-EOS380 P at VVL380 (next to EOSP_SL).
-      name: "Terminal(27)"         # Also found automatically; the log says whether both agree.
-      parent: "VVL380"
+  # Only if the script cannot find the sending busbar itself: BUS_A: "<ElmTerm name>"
+  terminals: {}
