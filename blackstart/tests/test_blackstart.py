@@ -664,3 +664,21 @@ def test_trf_capacitance_switch_missing_warns(tmp_path):
     bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     assert any("no 'iopt_hf' attribute" in l for l in lg.lines)
 
+
+
+def test_search_stays_in_the_bay_of_a_big_substation(tmp_path):
+    """A 380 kV substation with many bays on both busbars: the lookup must not walk through them."""
+    app = FakeApp()
+    bb1, bb2 = (next(o for o in app.network if o.loc_name == n) for n in ("BB1_T", "BB2_T"))
+    for i in range(150):
+        n1, n2, end = app.term(f"BAY{i}_1"), app.term(f"BAY{i}_2"), app.term(f"BAY{i}_E")
+        app.network += [n1, n2, end]
+        for nm, t1, t2 in ((f"BAY{i}_SRA", bb1, n1), (f"BAY{i}_SRB", bb2, n1),
+                           (f"BAY{i}_VS", n1, n2), (f"BAY{i}_SL", n2, end)):
+            app.network.append(app.branch(nm, "ElmCoup", t1, t2, on_off=1))
+    twin = app.branch("CB_A", "ElmCoup", app.term("FAR_1"), app.term("FAR_2"), on_off=1)
+    app.network.append(twin)                                      # duplicate name elsewhere
+    bs.create(app, cfg_for(tmp_path), log())
+    visited = [k for k in bs._TOPO if k[0] == "c"]
+    assert len(visited) < 30, len(visited)
+    assert app.cb_a.GetAttribute("on_off") == 0 and twin.GetAttribute("on_off") == 1

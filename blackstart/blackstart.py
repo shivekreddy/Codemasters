@@ -885,7 +885,12 @@ def find_terminal_by_name(app, ref, label: str):
 
 
 BUSBAR_USAGE = 0                         # ElmTerm.iUsage: 0 busbar, 1 junction node, 2 internal node
-MAX_SWITCH_HOPS = 8                      # how far to walk through a substation's switches
+MAX_SWITCH_HOPS = 6                      # switches between a line/transformer end and the busbar
+_TOPO: dict = {}                         # PowerFactory lookups cached for one study (API calls are slow)
+
+
+def reset_topology_cache() -> None:
+    _TOPO.clear()
 
 
 def is_closed(cb) -> bool:
@@ -893,11 +898,14 @@ def is_closed(cb) -> bool:
 
 
 def couplers_at(term) -> list:
+    key = ("c", id(term))
+    if key in _TOPO:
+        return _TOPO[key][1]
     out = []
     try:
         cubicles = term.GetContents("*.StaCubic")
     except Exception:
-        return out
+        cubicles = []
     for cub in cubicles:
         try:
             elm = _get(cub, "obj_id")
@@ -905,52 +913,77 @@ def couplers_at(term) -> list:
             continue
         if elm is not None and elm.GetClassName() == "ElmCoup":
             out.append(elm)
+    _TOPO[key] = (term, out)
     return out
 
 
-def switch_distances(start, exclude, closed_only: bool) -> dict:
-    """Breadth-first walk from a terminal through ElmCoup only. Returns {terminal id: (terminal, hops)}."""
-    seen = {id(start): (start, 0)}
+def coupler_terminals(cb) -> list:
+    key = ("t", id(cb))
+    if key not in _TOPO:
+        _TOPO[key] = (cb, [t for t in terminals_of(cb) if t is not None])
+    return _TOPO[key][1]
+
+
+def _busbar_cached(term) -> bool:
+    key = ("b", id(term))
+    if key not in _TOPO:
+        _TOPO[key] = (term, is_busbar(term))
+    return _TOPO[key][1]
+
+
+def _walk(start, exclude, closed_only: bool, goal=None):
+    """Breadth-first walk through ElmCoup only, staying inside the bay: a busbar is reached but
+    not walked through (that would open up the whole substation).
+    Returns ({terminal id: (terminal, hops, (previous terminal, coupler) or None)}, couplers seen
+    as {coupler id: (coupler, hops of the terminal it was reached from, that terminal)})."""
+    seen = {id(start): (start, 0, None)}
+    via = {}
     frontier = [start]
     for hop in range(1, MAX_SWITCH_HOPS + 1):
         nxt = []
         for t in frontier:
+            if t is not start and _busbar_cached(t):
+                continue
             for cb in couplers_at(t):
                 if any(cb is x for x in exclude) or (closed_only and not is_closed(cb)):
                     continue
-                for other in terminals_of(cb):
-                    if other is not None and id(other) not in seen:
-                        seen[id(other)] = (other, hop)
+                if id(cb) not in via:
+                    via[id(cb)] = (cb, hop - 1, t)
+                for other in coupler_terminals(cb):
+                    if id(other) not in seen:
+                        seen[id(other)] = (other, hop, (t, cb))
+                        if other is goal:
+                            return seen, via
                         nxt.append(other)
         frontier = nxt
-    return seen
+        if not frontier:
+            break
+    return seen, via
+
+
+def switch_distances(start, exclude, closed_only: bool) -> dict:
+    """{terminal id: (terminal, hops)} reachable from start through switches, within the bay."""
+    seen, _ = _walk(start, exclude, closed_only)
+    return {k: (t, h) for k, (t, h, _) in seen.items()}
 
 
 def switch_path(start, goal, exclude, closed_only: bool):
-    """Couplers on the shortest switch path start -> goal (ElmCoup only), or None if not reachable."""
+    """Couplers on the shortest switch path start -> goal, or None if not reachable."""
     if start is goal:
         return []
-    prev = {id(start): None}
-    frontier = [start]
-    for _ in range(MAX_SWITCH_HOPS):
-        nxt = []
-        for t in frontier:
-            for cb in couplers_at(t):
-                if any(cb is x for x in exclude) or (closed_only and not is_closed(cb)):
-                    continue
-                for other in terminals_of(cb):
-                    if other is None or id(other) in prev:
-                        continue
-                    prev[id(other)] = (t, cb)
-                    if other is goal:
-                        path, node = [], other
-                        while prev[id(node)] is not None:
-                            node, c = prev[id(node)]
-                            path.append(c)
-                        return list(reversed(path))
-                    nxt.append(other)
-        frontier = nxt
-    return None
+    seen, _ = _walk(start, exclude, closed_only, goal=goal)
+    if id(goal) not in seen:
+        return None
+    path, node = [], goal
+    while seen[id(node)][2] is not None:
+        node, cb = seen[id(node)][2]
+        path.append(cb)
+    return list(reversed(path))
+
+
+def bay_couplers(term) -> dict:
+    """Every switch in the bay behind a terminal (any state): {coupler id: (coupler, hops, near terminal)}."""
+    return _walk(term, [], closed_only=False)[1]
 
 
 def is_busbar(term) -> bool:
@@ -1335,23 +1368,23 @@ def activate_study_case(app, cfg: Config, log: Log):
     return case
 
 
-def nearest_line_end(line, cb):
-    """(hops, breaker terminal on the line side, line terminal) for the line end nearest to cb, or None."""
-    best = None
-    for side in [t for t in terminals_of(cb) if t is not None]:
-        for end in [t for t in terminals_of(line) if t is not None]:
-            p = switch_path(side, end, [cb], closed_only=False)
-            if p is not None and (best is None or len(p) < best[0]):
-                best = (len(p), side, end)
-    return best
+def line_bays(line) -> dict:
+    """The switches behind each line end: {line terminal id: (terminal, bay_couplers)}."""
+    return {id(t): (t, bay_couplers(t)) for t in terminals_of(line) if t is not None}
 
 
-def locate_line_terminals(app, cfg: Config, line, cb, log: Log) -> dict:
+def nearest_line_end(bays: dict, cb):
+    """(hops, breaker terminal on the line side, line terminal) for the line end behind which cb sits."""
+    hits = [(bay[id(cb)][1], bay[id(cb)][2], end) for end, bay in bays.values() if id(cb) in bay]
+    return min(hits, key=lambda h: h[0]) if hits else None
+
+
+def locate_line_terminals(app, cfg: Config, line, cb, bays: dict, log: Log) -> dict:
     """Sending end (next to the breaker), receiving end (the other line end) and busbar A."""
     line_terms = [t for t in terminals_of(line) if t is not None]
     if len(line_terms) != 2:
         raise StudyError(f"Line '{line.loc_name}' is not connected at both ends.")
-    near = nearest_line_end(line, cb)
+    near = nearest_line_end(bays, cb)
     if near is None:
         raise StudyError(f"Breaker '{cb.loc_name}' does not lead to line '{line.loc_name}' through "
                          f"switches. Check line.breaker.")
@@ -1374,7 +1407,7 @@ def locate_line_terminals(app, cfg: Config, line, cb, log: Log) -> dict:
         return out
     bus_side = next(t for t in terminals_of(cb) if t is not None and t is not line_side)
     found = switch_distances(bus_side, [cb], closed_only=True)
-    bars = sorted((h, t.loc_name, t) for t, h in found.values() if is_busbar(t))
+    bars = sorted(((h, t.loc_name, t) for t, h in found.values() if is_busbar(t)), key=lambda b: (b[0], b[1]))
     if not bars:
         walked = ", ".join(t.loc_name for t, _ in found.values())
         raise StudyError(f"No busbar (ElmTerm usage 'Busbar') found behind '{cb.loc_name}' through "
@@ -1413,14 +1446,21 @@ def report_receiving_end(term, line, log: Log) -> list:
 
 
 def setup_line(app, cfg: Config, log: Log) -> Setup:
+    t0 = time.perf_counter()
     line = find_unique(app, cfg.element, "ElmLne", "line.name")
+    if not _has(next(t for t in terminals_of(line) if t is not None), "iUsage"):
+        log.warn("Terminals have no 'iUsage' attribute: busbars cannot be recognised, so the "
+                 "search through the substation switches is slower and busbar A must be set "
+                 "in advanced.terminals.BUS_A.")
+    bays = line_bays(line)
     cb = find_unique(app, cfg.breakers["breaker"], "ElmCoup", "line.breaker",
-                     prefer=lambda o: nearest_line_end(line, o) is not None,
+                     prefer=lambda o: nearest_line_end(bays, o) is not None,
                      why=f"connected to line '{line.loc_name}'")
     log.info(f"Line:            {line.GetFullName()}")
     log.info(f"Breaker (swept): {cb.GetFullName()}")
 
-    auto = locate_line_terminals(app, cfg, line, cb, log)
+    auto = locate_line_terminals(app, cfg, line, cb, bays, log)
+    log.info(f"Network lookup done in {time.perf_counter() - t0:.1f} s.")
     roles = cfg.roles
     terms = {r: auto[r] for r in roles}
     if len({id(terms[r]) for r in roles}) != len(roles):
@@ -1622,10 +1662,9 @@ def set_lowest_mv_tap(app, trf, breaker, mv_term, log: Log) -> list:
 def setup_transformer(app, cfg: Config, log: Log) -> Setup:
     trf = find_any_class(app, cfg.element, ("ElmTr3", "ElmTr2"), "transformer.name")
     hv = terminal_at(trf, TRF_SIDES[trf.GetClassName()]["HV"])
+    hv_bay = bay_couplers(hv) if hv is not None else {}
     cb = find_unique(app, cfg.breakers["breaker"], "ElmCoup", "transformer.breaker",
-                     prefer=lambda o: hv is not None and any(
-                         switch_path(t, hv, [o], closed_only=False) is not None
-                         for t in terminals_of(o) if t is not None),
+                     prefer=lambda o: id(o) in hv_bay,
                      why=f"connected to the HV side of '{trf.loc_name}'")
     cls = trf.GetClassName()
     log.info(f"Transformer: {trf.GetFullName()} ({cls})")
@@ -1691,6 +1730,7 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
 
 
 def prepare(app, cfg: Config, log: Log) -> Setup:
+    reset_topology_cache()
     activate_study_case(app, cfg, log)
     setup = (setup_line if cfg.study == "line" else setup_transformer)(app, cfg, log)
     setup.record["emt_settings"] = ensure_emt_settings(app, log)
