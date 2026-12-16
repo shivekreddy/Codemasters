@@ -168,6 +168,26 @@ def waveform(var, role, live_always, t, t_close, closing_ms, unom):
     return pu
 
 
+def float32(x):
+    import struct
+    return struct.unpack("f", struct.pack("f", float(x)))[0]
+
+
+class FakeTrf(FakeObj):
+    """Residual flux as in PowerFactory: A and B stored in single precision, C calculated (-A-B)."""
+    def GetAttribute(self, name):
+        if name == "cPsiresC":
+            return -(self._attrs["PsiresA"] + self._attrs["PsiresB"])
+        return super().GetAttribute(name)
+
+    def SetAttribute(self, name, value):
+        if name == "cPsiresC":
+            raise AttributeError("cPsiresC is calculated and cannot be set")
+        if name in ("PsiresA", "PsiresB"):
+            value = float32(value)
+        super().SetAttribute(name, value)
+
+
 class FakeCmd(FakeObj):
     def __init__(self, name, cls, parent, app, **attrs):
         super().__init__(name, cls, parent, **attrs)
@@ -308,15 +328,17 @@ class FakeApp:
             node = term("TRN_T")
             self.cb = branch("TR413_VS380", "ElmCoup", src, node, on_off=1)
             self.st = branch("TR413_ST", "ElmCoup", node, hv, on_off=1)    # disconnector in the bay
-            self.trf = FakeObj("LLS TR413", "ElmTr3", self.grid, typ_id=self.typ,
+            self.trf = FakeTrf("LLS TR413", "ElmTr3", self.grid, typ_id=self.typ,
                                n3tap_h=11, n3tap_m=0, n3tap_l=0,
-                               iResFlux=0, PsiresA=0.0, PsiresB=0.0, cPsiresC=0.0,
+                               iResFlux=0, PsiresA=0.0, PsiresB=0.0,
                                iopt_hf=1, Cg_h=0.005, Cg_m=0.01, Cg_l=0.0, Cc1_hm=0.001,
                                Cc1_ml=0.0, Cc1_lh=0.0, Cc0_hm=0.0, Cc0_ml=0.0, Cc0_lh=0.0)
             connect(self.trf, "bushv", hv)
             connect(self.trf, "busmv", self.mv)
             connect(self.trf, "buslv", lv)
-            self.cb_mv = branch("CB_MV", "ElmCoup", self.mv, x, on_off=0)
+            mv_node, x220 = term("MVN_T", 150.0), term("BB220_T", 150.0, usage=0)
+            self.st_mv = branch("TR413_ST220", "ElmCoup", self.mv, mv_node, on_off=1)   # 220 kV bay disconnector
+            self.cb_mv = branch("CB_MV", "ElmCoup", mv_node, x220, on_off=0)
             self.other_trf = FakeObj("LLS TR412", "ElmTr3", self.grid, iResFlux=1,
                                      PsiresA=0.7, PsiresB=-0.35, cPsiresC=-0.35)
         self.network = [o for o in self._walk(self.project)

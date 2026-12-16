@@ -807,7 +807,8 @@ def _has(obj, attr) -> bool:
 def _same(a, b) -> bool:
     if isinstance(a, float) or isinstance(b, float):
         try:
-            return abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(b)))
+            # PowerFactory stores some values in single precision (0.7 reads 0.699999988)
+            return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(b)))
         except (TypeError, ValueError):
             return False
     if hasattr(a, "GetFullName") and hasattr(b, "GetFullName"):
@@ -1092,40 +1093,6 @@ def raise_if_failed(rows: list, what: str) -> None:
         raise StudyError(f"{len(bad)} {what} check(s) failed: " +
                          "; ".join(f"{r['check']} is {r['actual']}" for r in bad) +
                          ". Fix the model or the config, then rerun.")
-
-
-def report_connections(term, exclude, label: str, log: Log) -> list:
-    """List what else connects to a terminal; warn if anything is closed / in service."""
-    try:
-        cubicles = term.GetContents("*.StaCubic")
-    except Exception:
-        return []
-    others = []
-    for cub in cubicles:
-        try:
-            elm = _get(cub, "obj_id")
-        except Exception:
-            elm = None
-        if elm is None or any(same(elm, x) for x in exclude):
-            continue
-        if elm.GetClassName() == "ElmCoup":
-            state = breaker_state(elm)
-            live = state == "closed" and not int(_get(elm, "outserv"))
-        else:
-            state = service_state(elm)
-            live = state == "in service"
-        others.append({"object": f"{elm.loc_name}.{elm.GetClassName()}", "state": state, "live": live})
-    if not others:
-        log.info(f"{label} '{term.loc_name}': nothing else connected.")
-        return others
-    log.info(f"{label} '{term.loc_name}': other connections:")
-    for o in others:
-        log.info(f"    {o['object']}: {o['state']}")
-    live = [o["object"] for o in others if o["live"]]
-    if live:
-        log.warn(f"{label} should have nothing connected, but these are closed / in service: "
-                 + ", ".join(live) + ". Add them to checks if that is intended.")
-    return others
 
 
 # ---- EMT settings -----------------------------------------------------------------
@@ -1468,12 +1435,14 @@ def locate_line_terminals(app, cfg: Config, line, cb, bays: dict, log: Log) -> d
     return out
 
 
-def report_receiving_end(term, line, log: Log) -> list:
-    """What the receiving end reaches through CLOSED switches: should be nothing (line open-ended)."""
-    reached = switch_distances(term, [], closed_only=True)
+def live_beyond(term, exclude, skip_switches=()) -> list:
+    """What a terminal reaches through CLOSED switches (within its bay): busbars and any element in
+    service, except those in `exclude`. Disconnectors in between are looked through."""
+    reached = switch_distances(term, list(skip_switches), closed_only=True)
+    start = okey(term)
     found = []
-    for t, _ in reached.values():
-        if t is not term and is_busbar(t):
+    for k, (t, _) in reached.items():
+        if k != start and is_busbar(t):
             found.append(f"busbar {t.loc_name}")
         try:
             cubicles = t.GetContents("*.StaCubic")
@@ -1481,16 +1450,26 @@ def report_receiving_end(term, line, log: Log) -> list:
             continue
         for cub in cubicles:
             elm = _get(cub, "obj_id")
-            if elm is None or same(elm, line) or elm.GetClassName() == "ElmCoup":
+            if elm is None or elm.GetClassName() == "ElmCoup" or any(same(elm, x) for x in exclude):
                 continue
             if not int(_get(elm, "outserv")):
                 found.append(f"{elm.loc_name}.{elm.GetClassName()}")
-    if found:
-        log.warn(f"Receiving end '{term.loc_name}' reaches these through closed switches: "
-                 + ", ".join(found) + ". The line is then not open-ended (is breaker B closed?).")
-    else:
-        log.info(f"Receiving end '{term.loc_name}': open-ended (nothing reached through closed switches).")
     return found
+
+
+def report_open_end(term, exclude, label: str, consequence: str, log: Log, skip_switches=()) -> list:
+    found = live_beyond(term, exclude, skip_switches)
+    if found:
+        log.warn(f"{label} '{term.loc_name}' reaches these through closed switches: "
+                 + ", ".join(found) + f". {consequence}")
+    else:
+        log.info(f"{label} '{term.loc_name}': open (nothing live behind closed switches).")
+    return found
+
+
+def report_receiving_end(term, line, log: Log) -> list:
+    return report_open_end(term, [line], "Receiving end", "The line is then not open-ended: open the "
+                           "receiving-end breaker in this study case.", log)
 
 
 def setup_line(app, cfg: Config, log: Log) -> Setup:
@@ -1550,9 +1529,12 @@ def set_residual_flux(app, trf, log: Log) -> dict:
             raise StudyError(f"Transformer '{trf.loc_name}' has no attribute {attr} (residual flux).")
     before = {k: _get(trf, a) for k, a in FLUX_ATTR.items()}
     _set(trf, FLUX_ATTR["enable"], 1)
-    for ph in PHASES:
+    for ph in ("A", "B"):                  # phase C is calculated by PowerFactory (-A-B), read-only
         _set(trf, FLUX_ATTR[ph], FLUX_PU[ph])
     after = {k: _get(trf, a) for k, a in FLUX_ATTR.items()}
+    if not _same(round(float(after["C"]), 6), FLUX_PU["C"]):
+        raise StudyError(f"Residual flux phase C on '{trf.loc_name}' reads {float(after['C']):+.3f} p.u., "
+                         f"expected {FLUX_PU['C']:+.2f}.")
     log.info(f"Residual flux on '{trf.loc_name}': enabled, A {after['A']:+.2f} / "
              f"B {after['B']:+.2f} / C {after['C']:+.2f} p.u."
              + ("" if all(_same(before[k], after[k]) for k in after) else f" (was {before})"))
@@ -1573,6 +1555,7 @@ def set_residual_flux(app, trf, log: Log) -> dict:
                  + ", ".join(p.rsplit('\\', 1)[-1] for p in switched_off))
     else:
         log.info("Residual flux is off on every other transformer.")
+    after = {k: round(float(v), 4) for k, v in after.items()}
     return {"target": trf.GetFullName(), "before": before, "after": after,
             "switched_off_elsewhere": switched_off}
 
@@ -1749,10 +1732,13 @@ def setup_transformer(app, cfg: Config, log: Log) -> Setup:
            "note": "closing the breaker would not energise the transformer" if open_bay else ""}
     log.table("Transformer side of the breaker:", [bay])
     checks.append(bay)
-    conns = {"HV": report_connections(terms["HV"], [cb, trf, *bay_switches], "HV terminal", log),
-             "MV": report_connections(terms["MV"], [trf], "MV terminal", log)}
+    conns = {"HV": report_open_end(terms["HV"], [trf], "HV terminal", "Something other than the "
+                                   "swept breaker connects to the HV side.", log, skip_switches=[cb]),
+             "MV": report_open_end(terms["MV"], [trf], "MV terminal", "The MV side is not open: open the "
+                                   "MV breaker in this study case.", log)}
     if "LV" in sides and terminal_at(trf, sides["LV"]) is not None:
-        conns["LV"] = report_connections(terminal_at(trf, sides["LV"]), [trf], "LV terminal", log)
+        conns["LV"] = report_open_end(terminal_at(trf, sides["LV"]), [trf], "LV terminal",
+                                      "The LV side is not open.", log)
     raise_if_failed(checks, "network state")
 
     flux = set_residual_flux(app, trf, log)

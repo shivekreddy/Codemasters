@@ -465,7 +465,7 @@ def test_receiving_end_closed_onto_busbar_warns(tmp_path):
     app = FakeApp()
     lg = log()
     bs.create(app, cfg_for(tmp_path), lg)
-    assert any("open-ended" in l for l in lg.lines)
+    assert any("Receiving end" in l and "open (nothing live" in l for l in lg.lines)
     app.cb_b._attrs["on_off"] = 1
     lg = log()
     bs.create(app, cfg_for(tmp_path), lg)
@@ -554,7 +554,8 @@ def test_trf_flux_target_on_others_off(tmp_path):
     bs.create(app, cfg_for(tmp_path, "transformer"), lg)
     t = app.trf
     assert t.GetAttribute("iResFlux") == 1
-    assert (t.GetAttribute("PsiresA"), t.GetAttribute("PsiresB"), t.GetAttribute("cPsiresC")) == (0.70, -0.35, -0.35)
+    assert (t.GetAttribute("PsiresA"), t.GetAttribute("PsiresB"), t.GetAttribute("cPsiresC")) == pytest.approx((0.70, -0.35, -0.35), abs=1e-6)
+    assert t.GetAttribute("PsiresA") != 0.70                       # stored in single precision, like PowerFactory
     assert app.other_trf.GetAttribute("iResFlux") == 0
     assert any("switched OFF on 1 other" in l for l in lg.lines)
 
@@ -607,7 +608,7 @@ def test_trf_mv_connection_warns(tmp_path):
     app.cb_mv._attrs["on_off"] = 1
     lg = log()
     bs.create(app, cfg_for(tmp_path, "transformer"), lg)
-    assert any("MV terminal should have nothing connected" in l for l in lg.lines)
+    assert any("The MV side is not open" in l and "busbar BB220_T" in l for l in lg.lines)
 
 
 def test_trf_breaker_not_leading_to_hv_terminal(tmp_path):
