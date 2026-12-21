@@ -2,27 +2,28 @@
 # GCC FRT: zoomed plot export (standalone)
 # ==============================================================================
 # Writes ZOOMED copies of the FRT plot pages from results that already exist.
-# Nothing is simulated. The full plots (frt_4_export_plots.py) are not touched.
+# Nothing is simulated. The original pages and the full plots
+# (frt_4_export_plots.py) are not touched.
+#
+# Per case, every POC and GU page is DUPLICATED in the case's graphics board
+# ("POC" -> "POC-zoomed", "GU Terminal 1" -> "GU1-zoomed", ...), the time axis
+# of every graph on the copy is set to the zoom window, and the copy is
+# exported with the "Write graphic" command (ComWr), as frt_4_export_plots.py
+# does (same format, size and resolution: the ComWr defaults):
 #
 #   <paths.root>\PowerFactory Plots\FRT\FRT_ZOOM_<timestamp>\
-#       <study case>\POC_zoom.png, GU Terminal 1_zoom.png, GU Terminal 2_zoom.png
-#                    (one plant: GU Terminal_zoom.png)
-#                    (_zoom_inc.png / _zoom_clr.png with SPLIT_LONG_FAULTS)
+#       <study case>\POC-zoomed.png, GU1-zoomed.png, GU2-zoomed.png
+#                    (one plant: GU-zoomed.png; SPLIT_LONG_FAULTS: -zoomed-inc
+#                    and -zoomed-clr)
 #       zoom_log.txt   every case, page, window and file, cases or pages
 #                      skipped and why, and the object classes on the pages
 #                      (which class holds the cursor value labels)
 #
-# For every plot page of every case in RUN_FOLDER, each graph (PltLinebarplot)
-# gets its own x-axis (sharing level 0), autoscale off and the zoom window;
-# the page is written with the "Write graphic" command (ComWr), as
-# frt_4_export_plots.py does (same format, size and resolution: the ComWr
-# defaults); then every graph is put back as it was (x-axis sharing level,
-# autoscale mode and x-range), also when an export fails. The restored state
-# is read back and compared; any difference is listed in the log.
+# The zoomed pages stay in the study case (KEEP_COPIES), so they can be looked
+# at in PowerFactory; a run again replaces them. KEEP_COPIES = False removes
+# them after the export.
 #
-# Run it with DRY_RUN = True first: nothing is changed or written except the
-# log. The log then shows, per graph, the x-axis state found (sharing level,
-# autoscale mode, range) so you can see that it can be restored.
+# Run it with DRY_RUN = True first: nothing is changed or written except the log.
 #
 # Config: the project config (project_config.yaml or project_config_update.yaml)
 # in this folder or one folder up (Working Scripts), as the other FRT scripts.
@@ -65,6 +66,18 @@ SPLIT_LONG_FAULTS = False
 # ("GU Terminal" with one plant, "GU Terminal 1" and "GU Terminal 2" with two).
 PAGES = ["POC", "GU Terminal*"]
 
+# Name of the zoomed copy per page ("-inc" / "-clr" added with SPLIT_LONG_FAULTS).
+COPY_NAMES = {
+    "POC": "POC-zoomed",
+    "GU Terminal": "GU-zoomed",          # one plant
+    "GU Terminal 1": "GU1-zoomed",
+    "GU Terminal 2": "GU2-zoomed",
+}
+
+# True: the zoomed pages stay in the study cases (replaced on the next run).
+# False: they are removed again after the export.
+KEEP_COPIES = True
+
 # Output folder. None = <paths.root>\PowerFactory Plots\FRT (project config).
 # The images go into a new subfolder FRT_ZOOM_<timestamp> there.
 OUTPUT_DIR = None
@@ -83,7 +96,7 @@ FAULT_DURATION_S = {0.05: 0.42, 0.2: 0.90, 0.4: 1.55, 0.6: 2.20, 0.85: 3.00}
 
 # ------------------------------------------------------------------------------
 # ZOOM WINDOWS (x-axis, seconds). Edit here.
-#   "uret"       : retained voltage [pu] -> (x_min, x_max), one image "_zoom"
+#   "uret"       : retained voltage [pu] -> (x_min, x_max), one zoomed page
 #   "additional" : case name -> (x_min, x_max) or None (case skipped)
 #   "split"      : SPLIT_LONG_FAULTS = True, retained voltages split in two:
 #                  suffix -> (x_min, x_max) relative to the fault inception
@@ -105,8 +118,8 @@ ZOOM_WINDOWS = {
     "split": {
         "uret": [0.6, 0.85],
         "windows": {
-            "_zoom_inc": ("inc", -0.1, 0.3),   # 9.9 to 10.3 s
-            "_zoom_clr": ("clr", -0.1, 0.5),   # t_clear - 0.1 to t_clear + 0.5 s
+            "-inc": ("inc", -0.1, 0.3),        # 9.9 to 10.3 s
+            "-clr": ("clr", -0.1, 0.5),        # t_clear - 0.1 to t_clear + 0.5 s
         },
     },
 }
@@ -116,7 +129,6 @@ ZOOM_WINDOWS = {
 
 CONFIG_NAMES = ("project_config.yaml", "project_config_update.yaml")
 PLOT_FOLDER = ("PowerFactory Plots", "FRT")
-SHARING_TEXT = {0: "local", 1: "page", 2: "desktop"}
 # Classes of an FRT plot page that are not value labels
 KNOWN_PAGE_CLASSES = {"PltLinebarplot", "PltAxis", "PltDataseries", "PltLegend", "PltTitle"}
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -213,7 +225,7 @@ def windows_for(case_name):
         if name.lower() == add.lower():
             if win is None:
                 return None, "skipped (no zoom window set)"
-            return [("_zoom", float(win[0]), float(win[1]))], None
+            return [("", float(win[0]), float(win[1]))], None
     m = _CASE_RE.match(name)
     if not m:
         return None, "name not read as 'FRT <n>PH <Uret> <Q>' or an additional case"
@@ -232,7 +244,7 @@ def windows_for(case_name):
             out.append((suffix, round(t0 + d0, 6), round(t0 + d1, 6)))
         return out, None
     lo, hi = ZOOM_WINDOWS["uret"][k]
-    return [("_zoom", float(lo), float(hi))], None
+    return [("", float(lo), float(hi))], None
 
 
 def result_span(app):
@@ -250,97 +262,6 @@ def result_span(app):
         return n, (None if err else float(t))
     finally:
         res.Release()
-
-
-# ------------------------------------------------------------------------------
-# X-axis state of a graph: read, set, restore
-# ------------------------------------------------------------------------------
-def _get(obj, attr):
-    try:
-        if obj is not None and obj.HasAttribute(attr):
-            return obj.GetAttribute(attr)
-    except Exception:
-        pass
-    return None
-
-
-def local_x_axis(plot):
-    """The graph's own x-axis (child 'x-Axis' PltAxis), or None."""
-    try:
-        axes = plot.GetContents("x-Axis.PltAxis") or []
-    except Exception:
-        axes = []
-    return axes[0] if axes else None
-
-
-def axis_values(ax):
-    if ax is None:
-        return None
-    return {"min": _get(ax, "rangeMin"), "max": _get(ax, "rangeMax"),
-            "auto": _get(ax, "iAutoScale")}
-
-
-def read_state(plot):
-    """
-    X-axis state of one graph: sharing level (from where the axis in use
-    sits: the graph 0, the page 1, the desktop 2), autoscale mode and range
-    of the axis in use, and the values of the graph's own x-axis.
-    """
-    used = plot.GetAxisX()
-    parent = used.GetParent() if used is not None else None
-    cls = parent.GetClassName() if parent is not None else ""
-    level = {"PltLinebarplot": 0, "GrpPage": 1, "SetDesktop": 2}.get(cls)
-    return {"level": level, "axis_parent": cls or "none", "used": axis_values(used),
-            "local": axis_values(local_x_axis(plot))}
-
-
-def state_text(st):
-    u = st["used"] or {}
-    lvl = st["level"]
-    lvl_txt = f"{lvl} ({SHARING_TEXT[lvl]})" if lvl is not None else f"unknown (axis in {st['axis_parent']})"
-    return (f"sharing {lvl_txt}, autoscale {u.get('auto')}, "
-            f"x {u.get('min')} to {u.get('max')} s")
-
-
-def can_restore(st):
-    """Sharing level and the own axis' range and autoscale must be known."""
-    loc = st["local"] or {}
-    return (st["level"] is not None and loc.get("min") is not None
-            and loc.get("max") is not None and loc.get("auto") is not None)
-
-
-def zoom(plot, x_min, x_max):
-    plot.SetAxisSharingLevelX(0)
-    plot.SetAutoScaleModeX(0)
-    plot.SetScaleX(float(x_min), float(x_max))
-
-
-def restore(plot, st):
-    """Own axis range and autoscale back (while local), then the sharing level."""
-    loc = st["local"]
-    plot.SetAxisSharingLevelX(0)
-    plot.SetScaleX(float(loc["min"]), float(loc["max"]))
-    plot.SetAutoScaleModeX(int(loc["auto"]))
-    plot.SetAxisSharingLevelX(int(st["level"]))
-
-
-def same(a, b):
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return abs(float(a) - float(b)) <= 1e-9
-    return a == b
-
-
-def compare(before, after):
-    """Differences between two read_state results (texts)."""
-    out = []
-    if before["level"] != after["level"]:
-        out.append(f"sharing {before['level']} -> {after['level']}")
-    for part in ("used", "local"):
-        b, a = before[part] or {}, after[part] or {}
-        for k in ("min", "max", "auto"):
-            if not same(b.get(k), a.get(k)):
-                out.append(f"{part} axis {k} {b.get(k)} -> {a.get(k)}")
-    return out
 
 
 # ------------------------------------------------------------------------------
@@ -369,6 +290,11 @@ def page_classes(page, found):
         entry[0] += 1
 
 
+def copy_name(page_name, suffix):
+    base = COPY_NAMES.get(page_name) or f"{page_name}-zoomed"
+    return base + suffix
+
+
 def export_page(app, board, page, path):
     """Show the page and write it with ComWr (as frt_4). Error text or None."""
     board.Show(page)
@@ -385,60 +311,63 @@ def export_page(app, board, page, path):
     return None
 
 
+def set_x(copy, lo, hi):
+    """Time axis of every graph on the copied page to lo..hi (own axis, autoscale off)."""
+    problems = []
+    for plot in copy.GetContents("*.PltLinebarplot") or []:
+        try:
+            plot.SetAxisSharingLevelX(0)
+            plot.SetAutoScaleModeX(0)
+            plot.SetScaleX(float(lo), float(hi))
+        except Exception as exc:
+            problems.append(f"{plot.loc_name}: {exc}")
+    try:                                        # every x-axis on the page as well
+        copy.SetAutoScaleModeX(0)
+        copy.SetScaleX(float(lo), float(hi))
+    except Exception as exc:
+        problems.append(f"page: {exc}")
+    return problems
+
+
 def zoom_page(app, board, page, windows, case_dir, log):
     """
-    Zoom every graph of one page to each window and export it; every graph
-    is restored in the finally block. Returns the number of files written.
+    One zoomed copy of the page per window: copy, zoom, export (and remove
+    again unless KEEP_COPIES). The original page is not changed. Returns the
+    number of files written.
     """
-    plots = sorted(page.GetContents("*.PltLinebarplot") or [], key=lambda p: p.loc_name)
-    if not plots:
-        log.warn(f"    {page.loc_name}: no graphs (PltLinebarplot) on the page")
-        return 0
-    states = [(p, read_state(p)) for p in plots]
-    for p, st in states:
-        log.detail(f"      {page.loc_name} / {p.loc_name}: {state_text(st)}")
-    bad = [p.loc_name for p, st in states if not can_restore(st)]
-    if bad:
-        log.warn(f"    {page.loc_name}: x-axis state of {', '.join(bad)} cannot be read, "
-                 "so it could not be restored: page NOT exported (nothing changed)")
-        return 0
-    if DRY_RUN:
-        for suffix, lo, hi in windows:
-            path = os.path.join(case_dir, f"{safe_name(page.loc_name)}{suffix}.{FORMAT}")
-            log.line(f"    {page.loc_name:14s} {lo:6.2f} to {hi:6.2f} s -> {path}  (dry run)")
-        return 0
-    os.makedirs(case_dir, exist_ok=True)
-    board.Show(page)
-    n, changed = 0, []
-    try:
-        for suffix, lo, hi in windows:
-            path = os.path.join(case_dir, f"{safe_name(page.loc_name)}{suffix}.{FORMAT}")
-            for p, st in states:
-                if p not in changed:
-                    changed.append(p)
-                zoom(p, lo, hi)
+    n = 0
+    for suffix, lo, hi in windows:
+        name = copy_name(page.loc_name, suffix)
+        path = os.path.join(case_dir, f"{safe_name(name)}.{FORMAT}")
+        if DRY_RUN:
+            log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}  (dry run)")
+            continue
+        for old in board.GetContents(f"{name}.GrpPage") or []:
+            old.RemovePage()                    # zoomed copy of an earlier run
+        copy = board.AddCopy(page, name)
+        if copy is None:
+            log.warn(f"    {page.loc_name}: copy '{name}' could not be made")
+            continue
+        try:
+            copy.Show()
+            for p in set_x(copy, lo, hi):
+                log.warn(f"    {name}: time axis not set on {p}")
+            os.makedirs(case_dir, exist_ok=True)
             try:
-                err = export_page(app, board, page, path)
-            except Exception as exc:                  # log it, restore, go on
+                err = export_page(app, board, copy, path)
+            except Exception as exc:
                 err = f"error: {exc}"
             if err:
-                log.warn(f"    {page.loc_name:14s} {lo:6.2f} to {hi:6.2f} s -> FAILED: {err}")
+                log.warn(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> FAILED: {err}")
             else:
                 n += 1
-                log.line(f"    {page.loc_name:14s} {lo:6.2f} to {hi:6.2f} s -> {path}")
-    finally:
-        for p, st in states:
-            if p not in changed:
-                continue
-            try:
-                restore(p, st)
-            except Exception as exc:
-                log.warn(f"    {page.loc_name} / {p.loc_name}: restore FAILED: {exc}")
-                continue
-            diff = compare(st, read_state(p))
-            if diff:
-                log.warn(f"    {page.loc_name} / {p.loc_name}: not as before after restore: "
-                         + "; ".join(diff))
+                log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}")
+        finally:
+            if not KEEP_COPIES:
+                try:
+                    copy.RemovePage()
+                except Exception as exc:
+                    log.warn(f"    {name}: copy not removed: {exc}")
     return n
 
 
@@ -489,6 +418,7 @@ def run(app, log):
     log.line(f"  Case folder : {folder.loc_name}   ({len(cases)} case(s))")
     log.line(f"  Pages       : {', '.join(PAGES)}")
     log.line(f"  Split long  : {SPLIT_LONG_FAULTS}")
+    log.line("  Copies      : " + ("kept in the study cases" if KEEP_COPIES else "removed after export"))
     log.line(f"  Output      : {out_dir}")
     log.line("")
 
