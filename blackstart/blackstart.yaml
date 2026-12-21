@@ -1,0 +1,65 @@
+# =============================================================================
+#  Black-start energisation studies: the only file you edit.
+#  Fill in the lines marked  <-- EDIT. Everything else is handled by blackstart.py.
+#
+#  Fixed in the code: 21 closing instants 0-20 ms (one switch event and one result
+#  file each), 5 s simulation, 50 µs step, limit 1.56 p.u., residual flux
+#  +0.70/-0.35/-0.35 p.u., all EMT settings checked and corrected.
+#
+#  Create the two study cases yourself (e.g. copies of your base case). The script
+#  activates them by name and puts its events and result files only in them.
+#
+#  1. mode: create  -> sets everything up, simulates nothing (fast):
+#                      switch events, result files with all variables, EMT settings,
+#                      breaker state, residual flux and tap (transformer).
+#  2. Save the project (Ctrl+S).
+#  3. mode: run     -> runs the 21 simulations one after another; CSV, plot and
+#                      elapsed time after each. run: both does line, then transformer.
+# =============================================================================
+
+run: both                 # <-- EDIT  which study: line | transformer | both
+mode: create              # <-- EDIT  create first, then run
+output_root: 'C:\Users\SHIRED\OneDrive - DNV\Projects\TenneT Blackstart Northern Netherlands\Automation\Results'   # <-- EDIT
+
+line:
+  study_case: "Line energisation"         # <-- EDIT  name of your line study case
+  name: "VVL-EOS380 P"                    # <-- EDIT  the line (ElmLne)
+  breaker: "RA6_VSA"                      # <-- EDIT  sending-end breaker, closed by the 21 events
+  substation: "Eemshaven Oudeschip 380"   # <-- EDIT  substation of the breaker (name or short name)
+  receiving_terminal: "Terminal(27)"      # <-- EDIT  junction node at the far end of the line
+
+transformer:
+  study_case: "Transformer energisation"  # <-- EDIT  name of your transformer study case
+  name: "VVL TR421"                       # <-- EDIT  the transformer (ElmTr3 / ElmTr2)
+  breaker: "TR421_VS380"                  # <-- EDIT  HV breaker, closed by the 21 events
+  substation: ""                          # <-- EDIT  optional: substation of the breaker
+
+
+# =============================================================================
+#  ADVANCED: leave as it is unless the script tells you to change something.
+# =============================================================================
+advanced:
+  study_code: MAG                # first part of every event / result / file name
+
+  # Extra state checks before anything runs, written as "Name.Class", e.g.
+  #   line: {in_service: ["FL4 - ENGIE.ElmSym"], open: ["DIM TR405_VS380.ElmCoup"]}
+  # Keys: in_service, out_of_service, closed, open.
+  checks:
+    line: {}
+    transformer: {}
+
+  # Two more modes: extract (re-read the results of a finished run) and plots
+  # (redraw the plots of a run folder).
+  extract_revision:              # mode extract: revision to re-read, e.g. 1 for r01
+  plots_folder: ""               # mode plots: run folder, e.g. r01_20261215-101500_dt050u
+
+  # PowerFactory result variables (the code adds :A/:B/:C)
+  variables:
+    Vpg_pu: "m:u"
+    Vll_pu: "m:ul"
+    Vpg_kV: "m:U"
+    Vll_kV: "m:Ul"
+    I_kA: "m:i"
+
+  # Only if the script cannot find the sending busbar itself: BUS_A: "<ElmTerm name>"
+  terminals: {}

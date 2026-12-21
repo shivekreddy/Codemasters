@@ -26,8 +26,8 @@ each one gets in the study.
 | Source | 2–4 chars, from config | `G1` | Black-start source unit |
 | Sequence | `A`, `B`, `C` ... | `A` | Energisation order. A different order gets a new letter |
 | Step | `S01`..`S99` | `S03` | Position in the sequence. One step = one switching operation |
-| Kind | `TRF`, `OHL-S`, `OHL-R` | `TRF` | Transformer HV close; line sending-end close; line receiving-end close |
-| Target | short code from config, ≤ 10 chars | `EEM-TR401` | Energised element |
+| Kind | `TRF`, `OHL` | `OHL` | Transformer HV breaker close; line energisation by the sending-end breaker |
+| Target | element name with spaces as `-` | `VVL-TR421` | Energised element |
 | Closing instant | `T00`..`T20` (ms) | `T07` | Breaker closing instant in the sweep |
 | Revision | `r01`..`r99` | `r02` | Run batch number for this step (section 4) |
 | Variant | `dt<step>-F<flux>` | `dt050u-F70` | Timestep and residual flux (`dt010u`, `dt050u`, `dt1m`; `F70`, `F00`) |
@@ -38,7 +38,7 @@ Composite tags:
 - `EVT` = `<CASE>_T<tt>`, e.g. `MAG_G1_A_S03_TRF_EEM-TR401_T07`
 - `RES` = `<EVT>_r<nn>`, e.g. `MAG_G1_A_S03_TRF_EEM-TR401_T07_r02`
 
-Worst-case length: 4-character source, `OHL-S`, 10-character target, `T` and `r` tags
+Worst-case length: 4-character source, `OHL`, 10-character target, `T` and `r` tags
 give 39 characters, inside the 40-character limit.
 
 ## 3. PowerFactory objects (created by the engine)
@@ -46,7 +46,7 @@ give 39 characters, inside the 40-character limit.
 | Object | Name | Example |
 |---|---|---|
 | Study case folder | `MAG_<Src>_<Seq>` | `MAG_G1_A` |
-| Study case (copied from the base case) | `CASE` | `MAG_G1_A_S03_TRF_EEM-TR401` |
+| Study case | set by you (`study_case` in the YAML) | `Transformer energisation case` |
 | Operational scenario | `CASE` | same as the study case |
 | Switch event (EvtSwitch) | `EVT` | `MAG_G1_A_S03_TRF_EEM-TR401_T07` |
 | Result file (ElmRes) | `RES` | `MAG_G1_A_S03_TRF_EEM-TR401_T07_r02` |
@@ -90,15 +90,16 @@ Each new batch of runs creates **new** ElmRes objects with the next revision.
 
 - `closing_ms`, `time_of_peak_s`, `pu_base_kV`, `limit_pu`, `margin_pct`
 - Peak columns: `<side>_<quantity>_<phase>_pk`
-  - side: `HV`, `MV` (transformers); `SEND`, `RECV` (line busbars)
+  - side: `HV`, `MV` (transformers); `BUS_A` (sending busbar), `LINE_B` (receiving-end line node) (lines)
   - quantity: `Vpg` (phase-to-ground), `Vll` (line-to-line), `I` (current)
   - phase: `A`, `B`, `C`, `max`
   - e.g. `HV_Vpg_A_pk`, `MV_Vll_max_pk`, `HV_I_C_pk`
 - Phase-to-ground and line-to-line are always separate columns. There is no unlabelled
   "max voltage" column.
 
-## 7. Element short codes (engineer-defined in config)
+## 7. Element codes
 
-Suggested pattern: `<substation 3 letters>-<element>`, e.g. `EEM-TR401`, `EEM-ZL1`
-(line), `EEM-CB4A` (breaker). The config maps each short code to the exact PowerFactory
-`loc_name` and its parent (grid or substation), so lookups never rely on `loc_name` alone.
+The code is made from the PowerFactory name in the YAML: anything other than letters,
+digits, `_` and `-` becomes `-` (`VVL-EOS380 P` -> `VVL-EOS380-P`, `VVL TR421` ->
+`VVL-TR421`). Names that exist more than once are resolved by connection to the line or
+transformer, so the YAML only holds names.
