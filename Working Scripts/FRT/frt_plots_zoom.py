@@ -82,18 +82,22 @@ KEEP_COPIES = True
 # Cursor value labels: the vertical cursors (constant x-value lines, class
 # VisXvalue) show the curve values where they cross the curves. On the zoomed
 # copy these labels are switched off before the export (the cursor lines stay)
-# and switched back on after it; the original pages are never changed.
+# and stay off on the kept copies (RESTORE_COPY_LABELS = True switches them
+# back on after the export); the original pages are never changed.
 #   LABEL_ATTR       : the VisXvalue attribute that shows / hides the labels.
-#                      None = found automatically (the one attribute whose name
-#                      or description mentions "intersect"); DRY_RUN prints
-#                      every attribute of a cursor, so set it here if needed.
-#   LABEL_HIDE_VALUE : value of LABEL_ATTR that hides the labels.
+#                      "show" (the Show list in the cursor dialog):
+#                      0 Line Only, 1 Line with Intersections,
+#                      2 Intersections Only, 3/5 Short Line Only (bottom/top),
+#                      4/6 Short Line/Intersections (bottom/top).
+#                      None = found automatically from the attribute list.
+#   LABEL_HIDE_VALUE : value of LABEL_ATTR set on the zoomed copies (0 = Line Only).
 # Nothing is ever deleted: if the labels cannot be switched off by an
 # attribute, the script stops before any export and reports what it found.
 HIDE_CURSOR_LABELS = True
 CURSOR_CLASS = "VisXvalue"
-LABEL_ATTR = None
+LABEL_ATTR = "show"
 LABEL_HIDE_VALUE = 0
+RESTORE_COPY_LABELS = False
 
 # Output folder. None = <paths.root>\PowerFactory Plots\FRT (project config).
 # The images go into a new subfolder FRT_ZOOM_<timestamp> there.
@@ -387,7 +391,7 @@ def make_copy(board, page, name):
 # Names tried besides those Python lists for the object (dir), in case dir()
 # does not show the PowerFactory attributes.
 _LABEL_CANDIDATES = (
-    "iShowIntersect", "iShowIntersections", "iIntersect", "iIntersections", "showIntersections",
+    "show", "iShowIntersect", "iShowIntersections", "iIntersect", "iIntersections", "showIntersections",
     "iShowValues", "iShowValue", "iShowVal", "showValues", "iValues", "iLabel", "ilabel",
     "iShowLabel", "showLabel", "iLabelMode", "labelMode", "iopt_lab", "iopt_label", "iLab",
     "iDispVal", "dispVal", "iShowCrossings", "showCrossings", "iMarker", "iShow", "label")
@@ -576,11 +580,13 @@ def zoom_page(app, board, page, windows, case_dir, log):
                 lab = f"   [cursors {len(stored)}, labels hidden {n_hid}]" if labels else ""
                 log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}{lab}")
         finally:
-            if stored:
+            if stored and RESTORE_COPY_LABELS:
                 ok = restore_labels(stored)
                 log.detail(f"      {name}: label setting restored: {'yes' if ok else 'NO'}")
                 if not ok:
                     log.warn(f"    {name}: cursor label setting NOT fully restored on the copy")
+            elif stored:
+                log.detail(f"      {name}: copy left at {LabelSetting.attr} = {LABEL_HIDE_VALUE!r} (Line Only)")
             if not KEEP_COPIES:
                 try:
                     copy.RemovePage()
