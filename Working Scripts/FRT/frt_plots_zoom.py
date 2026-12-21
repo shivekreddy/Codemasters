@@ -130,7 +130,9 @@ ZOOM_WINDOWS = {
 CONFIG_NAMES = ("project_config.yaml", "project_config_update.yaml")
 PLOT_FOLDER = ("PowerFactory Plots", "FRT")
 # Classes of an FRT plot page that are not value labels
-KNOWN_PAGE_CLASSES = {"PltLinebarplot", "PltAxis", "PltDataseries", "PltLegend", "PltTitle"}
+KNOWN_PAGE_CLASSES = {"PltLinebarplot": "graph", "PltAxis": "axis", "PltDataseries": "curves",
+                      "PltLegend": "legend", "PltTitle": "title", "SetGrfpage": "drawing format",
+                      "VisXvalue": "constant x-value line (e.g. fault times)"}
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _CASE_RE = re.compile(r"^FRT\s+([123])PH\s+([0-9.]+)\s+(Q0|Qmax|Qmin)\s*$", re.I)
 
@@ -329,6 +331,39 @@ def set_x(copy, lo, hi):
     return problems
 
 
+def make_copy(board, page, name):
+    """
+    Copy of the page in the case's graphics board, named name. PowerFactory
+    does not add objects to a graphics board that is open on screen, so the
+    board is closed first and the page copied (AddCopy); if that fails, the
+    board's own AddPage (adds a copy of a plot page) is tried. A result that
+    is not a new page (e.g. the original itself) is never used.
+    Returns (copy or None, how / why).
+    """
+    before = set(board.GetContents("*.GrpPage") or [])
+    try:
+        board.Close()
+    except Exception:
+        pass
+    try:
+        copy = board.AddCopy(page, name)
+    except Exception:
+        copy = None
+    if copy is not None and copy not in before and copy != page:
+        return copy, "board closed, page copied"
+    try:
+        copy = board.AddPage(page)
+    except Exception as exc:
+        return None, f"AddCopy and AddPage failed: {exc}"
+    if copy is None or copy == page or copy in before:
+        return None, "AddCopy failed and AddPage returned no new page"
+    try:
+        copy.loc_name = name
+    except Exception:
+        pass
+    return copy, "AddPage"
+
+
 def zoom_page(app, board, page, windows, case_dir, log):
     """
     One zoomed copy of the page per window: copy, zoom, export (and remove
@@ -344,10 +379,12 @@ def zoom_page(app, board, page, windows, case_dir, log):
             continue
         for old in board.GetContents(f"{name}.GrpPage") or []:
             old.RemovePage()                    # zoomed copy of an earlier run
-        copy = board.AddCopy(page, name)
+        copy, how = make_copy(board, page, name)
         if copy is None:
-            log.warn(f"    {page.loc_name}: copy '{name}' could not be made")
+            log.warn(f"    {page.loc_name}: copy '{name}' could not be made ({how})")
             continue
+        if how not in log.copy_methods:
+            log.copy_methods.append(how)
         try:
             copy.Show()
             for p in set_x(copy, lo, hi):
@@ -377,6 +414,7 @@ def zoom_page(app, board, page, windows, case_dir, log):
 class Log:
     def __init__(self, app):
         self.app, self.lines, self.warnings = app, [], 0
+        self.copy_methods = []
 
     def line(self, text=""):
         self.lines.append(text)
@@ -475,11 +513,13 @@ def run(app, log):
     for m in missing_pages:
         log.line(f"  Page not found: {m}")
     log.line("")
-    log.line("  Object classes on the plot pages (count, example). Cursor value labels")
-    log.line("  are among the classes not marked 'graph':")
+    if log.copy_methods:
+        log.line(f"  Copies made by: {', '.join(log.copy_methods)}")
+    log.line("  Object classes on the plot pages (count, what, example). A class marked")
+    log.line("  CHECK may hold the cursor value labels; none = not stored on the pages:")
     for cls, (n, ex) in sorted(classes.items()):
-        mark = "graph" if cls in KNOWN_PAGE_CLASSES else "CHECK (label?)"
-        log.line(f"    {cls:22s} {n:5d}   {mark:15s} e.g. {ex}")
+        mark = KNOWN_PAGE_CLASSES.get(cls, "CHECK (label?)")
+        log.line(f"    {cls:22s} {n:5d}   {mark:42s} e.g. {ex}")
     log.line("=" * 72)
     return out_dir
 
