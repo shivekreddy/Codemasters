@@ -79,6 +79,22 @@ COPY_NAMES = {
 # False: they are removed again after the export.
 KEEP_COPIES = True
 
+# Cursor value labels: the vertical cursors (constant x-value lines, class
+# VisXvalue) show the curve values where they cross the curves. On the zoomed
+# copy these labels are switched off before the export (the cursor lines stay)
+# and switched back on after it; the original pages are never changed.
+#   LABEL_ATTR       : the VisXvalue attribute that shows / hides the labels.
+#                      None = found automatically (the one attribute whose name
+#                      or description mentions "intersect"); DRY_RUN prints
+#                      every attribute of a cursor, so set it here if needed.
+#   LABEL_HIDE_VALUE : value of LABEL_ATTR that hides the labels.
+# Nothing is ever deleted: if the labels cannot be switched off by an
+# attribute, the script stops before any export and reports what it found.
+HIDE_CURSOR_LABELS = True
+CURSOR_CLASS = "VisXvalue"
+LABEL_ATTR = None
+LABEL_HIDE_VALUE = 0
+
 # Output folder. None = <paths.root>\PowerFactory Plots\FRT (project config).
 # The images go into a new subfolder FRT_ZOOM_<timestamp> there.
 OUTPUT_DIR = None
@@ -365,6 +381,152 @@ def make_copy(board, page, name):
     return copy, "AddPage"
 
 
+# ------------------------------------------------------------------------------
+# Cursor value labels
+# ------------------------------------------------------------------------------
+# Names tried besides those Python lists for the object (dir), in case dir()
+# does not show the PowerFactory attributes.
+_LABEL_CANDIDATES = (
+    "iShowIntersect", "iShowIntersections", "iIntersect", "iIntersections", "showIntersections",
+    "iShowValues", "iShowValue", "iShowVal", "showValues", "iValues", "iLabel", "ilabel",
+    "iShowLabel", "showLabel", "iLabelMode", "labelMode", "iopt_lab", "iopt_label", "iLab",
+    "iDispVal", "dispVal", "iShowCrossings", "showCrossings", "iMarker", "iShow", "label")
+
+
+def cursors(page):
+    try:
+        return page.GetContents(f"*.{CURSOR_CLASS}", 1) or []
+    except Exception:
+        return []
+
+
+def attr_report(app, obj):
+    """[(name, value, description)] of the plain (number / text) attributes of obj."""
+    names = []
+    try:
+        names = [n for n in dir(obj) if not n.startswith("_")]
+    except Exception:
+        pass
+    out, seen = [], set()
+    for n in list(names) + list(_LABEL_CANDIDATES):
+        if n in seen:
+            continue
+        seen.add(n)
+        try:
+            if not obj.HasAttribute(n):
+                continue
+            v = obj.GetAttribute(n)
+        except Exception:
+            continue
+        if not isinstance(v, (int, float, str)):
+            continue
+        desc = None
+        try:
+            desc = app.GetAttributeDescription(obj.GetClassName(), n)
+        except Exception:
+            pass
+        out.append((n, v, desc or ""))
+    return out
+
+
+def find_label_attr(report):
+    """(attribute, how) or (None, why): LABEL_ATTR, else the one 'intersect' attribute."""
+    names = {n: (v, d) for n, v, d in report}
+    if LABEL_ATTR:
+        if LABEL_ATTR in names:
+            return LABEL_ATTR, "LABEL_ATTR"
+        return None, f"LABEL_ATTR '{LABEL_ATTR}' is not an attribute of {CURSOR_CLASS}"
+    hits = [n for n, v, d in report if "intersect" in f"{n} {d}".lower()
+            and isinstance(v, int)]
+    if len(hits) == 1:
+        return hits[0], "found ('intersect' in its name or description)"
+    if len(hits) > 1:
+        return None, ("more than one attribute mentions 'intersect' (" + ", ".join(hits)
+                      + "): set LABEL_ATTR")
+    return None, (f"no attribute of {CURSOR_CLASS} mentions 'intersect': set LABEL_ATTR "
+                  "from the attribute list in the log")
+
+
+class LabelSetting:
+    """The label attribute, found once on the first page with cursors."""
+    attr = None
+    checked = False
+
+
+def check_labels(app, page, log):
+    """
+    Once, on the first page with cursors: list the cursor class and its
+    attributes (in the log; also in the output window in DRY_RUN) and find
+    the label attribute. Raises (stops the run, nothing exported) when the
+    labels cannot be switched off by an attribute.
+    """
+    if not HIDE_CURSOR_LABELS or LabelSetting.checked:
+        return
+    cs = cursors(page)
+    if not cs:
+        return
+    LabelSetting.checked = True
+    report = attr_report(app, cs[0])
+    attr, how = find_label_attr(report)
+    say = log.line if DRY_RUN else log.detail
+    say(f"    Cursor labels: {len(cs)} cursor(s) ({CURSOR_CLASS}) on '{page.loc_name}'; "
+        f"attributes of '{cs[0].loc_name}':")
+    for n, v, d in report:
+        say(f"      {n:22s} = {v!r:12}  {d}")
+    if attr is None:
+        log.warn(f"    Cursor labels: {how}. Labels NOT switched off; nothing deleted.")
+        if not DRY_RUN:
+            raise RuntimeError("cursor labels cannot be switched off by an attribute ("
+                               + how + "). Stopped before any export; see the attribute list "
+                               "in the log. Set LABEL_ATTR, or HIDE_CURSOR_LABELS = False.")
+        return
+    LabelSetting.attr = attr
+    log.line(f"    Cursor labels: class {CURSOR_CLASS}, attribute '{attr}' ({how}), "
+             f"set to {LABEL_HIDE_VALUE!r} to hide")
+
+
+def cursor_values(page):
+    attr = LabelSetting.attr
+    out = []
+    for c in cursors(page):
+        try:
+            out.append((c, c.GetAttribute(attr)))
+        except Exception:
+            out.append((c, None))
+    return out
+
+
+def hide_labels(page):
+    """Switch the labels off on every cursor of the page. (stored, n_hidden, n_already)."""
+    stored = cursor_values(page)
+    hidden = already = 0
+    for c, v in stored:
+        if v is None:
+            continue
+        if v == LABEL_HIDE_VALUE:
+            already += 1
+            continue
+        c.SetAttribute(LabelSetting.attr, LABEL_HIDE_VALUE)
+        if c.GetAttribute(LabelSetting.attr) == LABEL_HIDE_VALUE:
+            hidden += 1
+    return stored, hidden, already
+
+
+def restore_labels(stored):
+    """Original label setting back on every cursor; True if all read back equal."""
+    ok = True
+    for c, v in stored:
+        if v is None:
+            continue
+        try:
+            if c.GetAttribute(LabelSetting.attr) != v:
+                c.SetAttribute(LabelSetting.attr, v)
+            ok = ok and c.GetAttribute(LabelSetting.attr) == v
+        except Exception:
+            ok = False
+    return ok
+
+
 def zoom_page(app, board, page, windows, case_dir, log):
     """
     One zoomed copy of the page per window: copy, zoom, export (and remove
@@ -372,11 +534,15 @@ def zoom_page(app, board, page, windows, case_dir, log):
     number of files written.
     """
     n = 0
+    check_labels(app, page, log)
+    labels = HIDE_CURSOR_LABELS and LabelSetting.attr is not None
+    original = [(c, v) for c, v in cursor_values(page)] if labels else []
     for suffix, lo, hi in windows:
         name = copy_name(page.loc_name, suffix)
         path = os.path.join(case_dir, f"{safe_name(name)}.{FORMAT}")
         if DRY_RUN:
-            log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}  (dry run)")
+            lab = f"   [cursors {len(original)}]" if labels else ""
+            log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}  (dry run){lab}")
             continue
         for old in board.GetContents(f"{name}.GrpPage") or []:
             old.RemovePage()                    # zoomed copy of an earlier run
@@ -386,10 +552,18 @@ def zoom_page(app, board, page, windows, case_dir, log):
             continue
         if how not in log.copy_methods:
             log.copy_methods.append(how)
+        stored, n_hid = [], 0
         try:
             copy.Show()
             for p in set_x(copy, lo, hi):
                 log.warn(f"    {name}: time axis not set on {p}")
+            if labels:
+                stored, n_hid, n_already = hide_labels(copy)
+                log.detail(f"      {name}: {len(stored)} cursor(s), {n_hid} label set(s) hidden"
+                           + (f", {n_already} already hidden" if n_already else ""))
+                if n_hid + n_already < len(stored):
+                    log.warn(f"    {name}: labels of {len(stored) - n_hid - n_already} cursor(s) "
+                             "could not be switched off")
             os.makedirs(case_dir, exist_ok=True)
             try:
                 err = export_page(app, board, copy, path)
@@ -399,13 +573,26 @@ def zoom_page(app, board, page, windows, case_dir, log):
                 log.warn(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> FAILED: {err}")
             else:
                 n += 1
-                log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}")
+                lab = f"   [cursors {len(stored)}, labels hidden {n_hid}]" if labels else ""
+                log.line(f"    {page.loc_name:14s} -> {name:16s} {lo:6.2f} to {hi:6.2f} s -> {path}{lab}")
         finally:
+            if stored:
+                ok = restore_labels(stored)
+                log.detail(f"      {name}: label setting restored: {'yes' if ok else 'NO'}")
+                if not ok:
+                    log.warn(f"    {name}: cursor label setting NOT fully restored on the copy")
             if not KEEP_COPIES:
                 try:
                     copy.RemovePage()
                 except Exception as exc:
                     log.warn(f"    {name}: copy not removed: {exc}")
+    if labels and not DRY_RUN:
+        after = cursor_values(page)
+        same = len(after) == len(original) and all(a[1] == b[1] for a, b in zip(original, after))
+        log.detail(f"      {page.loc_name}: original page cursors {len(original)}, "
+                   f"unchanged: {'yes' if same else 'NO'}")
+        if not same:
+            log.warn(f"    {page.loc_name}: cursor label setting of the ORIGINAL page changed")
     return n
 
 
@@ -520,6 +707,9 @@ def run(app, log):
     for m in missing_pages:
         log.line(f"  Page not found: {m}")
     log.line("")
+    if HIDE_CURSOR_LABELS:
+        log.line("  Cursor labels: " + (f"class {CURSOR_CLASS}, attribute '{LabelSetting.attr}'"
+                                         if LabelSetting.attr else "NOT switched off (see above)"))
     if log.copy_methods:
         log.line(f"  Copies made by: {', '.join(log.copy_methods)}")
     log.line("  Object classes on the plot pages (count, what, example). A class marked")
