@@ -50,8 +50,9 @@ import powerfactory
 # else the latest FRT_* folder.
 RUN_FOLDER = "FRT_2026-11-16_12-23-03"
 
-# Only these cases (study case names, * and ? allowed), e.g.
-# ["FRT 3PH 0.05 *", "Additional 1"]. None = every case in RUN_FOLDER.
+# Only these cases (study case names, * and ? allowed; upper / lower case and
+# extra spaces ignored), e.g. "FRT 3PH 0.05 Q0" or ["FRT 3PH 0.05 *",
+# "Additional 1"]. None = every case in RUN_FOLDER.
 CASES = None
 
 # True: only print and log case, page, window and output path (no change to
@@ -445,9 +446,15 @@ def run(app, log):
     tag = "FRT_ZOOM_" + datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     out_dir = os.path.join(output_root(cfg), tag)
     cases = sorted(folder.GetContents("*.IntCase", 1) or [], key=lambda c: c.loc_name)
+    all_cases = cases
     if CASES:
-        cases = [c for c in cases if any(fnmatch.fnmatchcase(c.loc_name.lower(), str(p).lower())
-                                         for p in CASES)]
+        pats = [CASES] if isinstance(CASES, str) else list(CASES)    # "name" or ["name", ...]
+        norm = lambda t: " ".join(str(t).split()).lower()             # case and spaces ignored
+        cases = [c for c in cases if any(fnmatch.fnmatchcase(norm(c.loc_name), norm(p))
+                                         for p in pats)]
+        if not cases:
+            log.warn(f"  CASES {pats} matches none of the {len(all_cases)} case(s) in "
+                     f"{folder.loc_name}, e.g. " + ", ".join(c.loc_name for c in all_cases[:5]))
     log.line("=" * 72)
     log.line("  GCC FRT: zoomed plot export" + ("   DRY RUN (nothing changed or exported)"
                                                 if DRY_RUN else ""))
