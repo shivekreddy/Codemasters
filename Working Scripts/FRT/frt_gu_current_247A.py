@@ -74,7 +74,7 @@ I_LIMIT_A = 247     # base of the report tables (inverter current limit)
 
 # Verification
 RATIO_TOL   = 0.001                       # 0.1 %
-CHECK_CASE  = "FRT 3PH 0.05pu_420ms Q0"   # plus: HVC reactive current at the limit
+CHECK_CASE  = "FRT 3PH 0.05 Q0"            # plus: HVC reactive current at the limit
 CHECK_PAGE  = "GU Terminal 1"
 CHECK_VALUE = 1.00                        # p.u. of 247 A (magnitude)
 CHECK_TOL   = 0.01
@@ -741,6 +741,8 @@ def run(app, log):
             log.line(f"    {s:4s}  {c} / {p}: {m}")
         n_fail = sum(1 for r in results if r[2] != "PASS")
         log.line(f"  {len(results) - n_fail} PASS, {n_fail} FAIL")
+    if APPLY and not DRY_RUN and not any(c.strip().lower() == CHECK_CASE.lower() for c, *_ in results):
+        log.warn(f"CHECK_CASE '{CHECK_CASE}' was not verified (name not found or filtered out)")
     for w in log.warnings:
         log.line(f"  WARN {w}")
     log.line("=" * 72)
