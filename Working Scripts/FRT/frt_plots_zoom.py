@@ -6,6 +6,7 @@
 #
 #   <paths.root>\PowerFactory Plots\FRT\FRT_ZOOM_<timestamp>\
 #       <study case>\POC_zoom.png, GU Terminal 1_zoom.png, GU Terminal 2_zoom.png
+#                    (one plant: GU Terminal_zoom.png)
 #                    (_zoom_inc.png / _zoom_clr.png with SPLIT_LONG_FAULTS)
 #       zoom_log.txt   every case, page, window and file, cases or pages
 #                      skipped and why, and the object classes on the pages
@@ -60,8 +61,9 @@ DRY_RUN = True
 # (see ZOOM_WINDOWS["split"]).
 SPLIT_LONG_FAULTS = False
 
-# Plot pages exported per case.
-PAGES = ["POC", "GU Terminal 1", "GU Terminal 2"]
+# Plot pages exported per case (* = wildcard): the POC page and every GU page
+# ("GU Terminal" with one plant, "GU Terminal 1" and "GU Terminal 2" with two).
+PAGES = ["POC", "GU Terminal*"]
 
 # Output folder. None = <paths.root>\PowerFactory Plots\FRT (project config).
 # The images go into a new subfolder FRT_ZOOM_<timestamp> there.
@@ -347,8 +349,12 @@ def compare(before, after):
 def find_pages(app):
     board = app.GetGraphicsBoard()
     pages = (board.GetContents("*.GrpPage") or []) if board is not None else []
-    by_name = {p.loc_name: p for p in pages}
-    return board, {n: by_name.get(n) for n in PAGES}
+    out = {}
+    for pat in PAGES:
+        hits = sorted((p for p in pages if fnmatch.fnmatchcase(p.loc_name, pat)),
+                      key=lambda p: p.loc_name)
+        out[pat] = hits or None
+    return board, out
 
 
 def page_classes(page, found):
@@ -519,13 +525,14 @@ def run(app, log):
                  else f"  {case.loc_name}")
         board, pages = find_pages(app)
         case_dir = os.path.join(out_dir, safe_name(case.loc_name))
-        for name, page in pages.items():
-            if page is None:
+        for name, hits in pages.items():
+            if not hits:
                 missing_pages.append(f"{case.loc_name}: {name}")
                 log.warn(f"    page '{name}' not found")
                 continue
-            page_classes(page, classes)
-            n_files += zoom_page(app, board, page, clipped, case_dir, log)
+            for page in hits:
+                page_classes(page, classes)
+                n_files += zoom_page(app, board, page, clipped, case_dir, log)
 
     log.line("")
     log.line("=" * 72)
