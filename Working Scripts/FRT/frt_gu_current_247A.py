@@ -17,7 +17,7 @@
 #   * direct result: a Calculated Result (IntCalcres) is added to the same data
 #     series with the same results object, operand in1 = the same element and
 #     p.u. variable, formula in1*231/247, unit p.u., description and legend
-#     label with "(p.u.)" replaced by "(p.u. of 247 A)", the same colour, line
+#     label unchanged (set RELABEL = True for "(p.u. of 247 A)"), the same colour, line
 #     style and line width. The original curve stays in the curve table,
 #     unticked, so the visible curves keep their order;
 #   * Calculated Result already (e.g. from frt_7): its formula is wrapped,
@@ -71,6 +71,10 @@ PAGES = {"GU Terminal 1": "HVC", "GU Terminal 2": "Novar"}
 
 I_NOM_A   = 231     # base the plots use now (inverter nominal current)
 I_LIMIT_A = 247     # base of the report tables (inverter current limit)
+
+# Legend labels: False = keep "(p.u.)"; True = "(p.u. of 247 A)".
+# With False, curves already rescaled with "(p.u. of 247 A)" are set back to "(p.u.)".
+RELABEL = False
 
 # Verification
 RATIO_TOL   = 0.001                       # 0.1 %
@@ -150,7 +154,37 @@ def joined(formula):
 
 def relabel(text):
     text = str(text or "")
+    if not RELABEL:
+        return text.replace(PU_NEW, PU_OLD)
     return text.replace(PU_OLD, PU_NEW) if PU_OLD in text else text
+
+
+def fix_labels(ds, skip, log):
+    """Already rescaled curves: bring legend label and resdesc in line with RELABEL."""
+    n = len(vec(ds, "curveTableElement"))
+    labels = ([str(x) if x is not None else "" for x in vec(ds, "curveTableLabel")] + [""] * n)[:n]
+    elms = vec(ds, "curveTableElement")
+    count = 0
+    for r in skip:
+        i = r["index"]
+        new = relabel(labels[i])
+        desc = str(elms[i].GetAttribute("resdesc") or "")
+        new_desc = relabel(desc)
+        if new == labels[i] and new_desc == desc:
+            continue
+        count += 1
+        if DRY_RUN:
+            log.line(f"      [{i}] '{r['calc']}': would set label {labels[i]!r} -> {new!r}")
+            continue
+        labels[i] = new
+        elms[i].SetAttribute("resdesc", new_desc)
+        log.line(f"      [{i}] '{r['calc']}': label set to {new!r}")
+    if count and not DRY_RUN:
+        try:
+            setvec(ds, "curveTableLabel", labels)
+        except Exception as exc:
+            log.warn(f"      legend labels not set: {exc}")
+    return count
 
 
 def match_cases(cases, filt):
@@ -345,8 +379,9 @@ def apply_graph(app, ds, recs, backup, key, log):
     for r in skip:
         log.line(f"      [{r['index']}] '{r['calc']}' already holds {FACTOR}: skipped")
     todo = [r for r in todo if r not in skip]
+    n_fixed = fix_labels(ds, skip, log) if skip else 0
     if not todo:
-        return 0
+        return n_fixed
     if DRY_RUN:
         for r in todo:
             if r["kind"] == "direct":
@@ -372,7 +407,7 @@ def apply_graph(app, ds, recs, backup, key, log):
         i = r["index"]
         if r["kind"] == "direct":
             name = new_calc_name(ds, r["variable"])
-            desc = relabel(r["label"]) or f"{elms[i].loc_name} {r['variable']} {PU_NEW}"
+            desc = relabel(r["label"]) or f"{elms[i].loc_name} {r['variable']} {PU_NEW if RELABEL else PU_OLD}"
             calc = ds.CreateObject("IntCalcres", name)
             calc.SetAttribute("resname", name)
             calc.SetAttribute("resunit", "p.u.")
@@ -454,7 +489,7 @@ def apply_graph(app, ds, recs, backup, key, log):
         shown[i], shown[k] = 0.0, 1.0
     setvec(ds, "curveTableVisible", shown)
     save_backup(backup)
-    return len(todo)
+    return len(todo) + n_fixed
 
 
 # ------------------------------------------------------------------------------
