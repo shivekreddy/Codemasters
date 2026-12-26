@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from src import data
+from src import data, sessions
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -22,10 +22,15 @@ def _table(header, rows):
     return "\n".join(lines + [f"| {' | '.join(str(c) for c in row)} |" for row in rows])
 
 
-def data_report(cfg, k, f, steps):
+def _or_none(value, spec):
+    return "not measured" if value is None else format(value, spec)
+
+
+def data_report(cfg, k, f, months, windows):
     gaps = _table(["First missing minute", "Minutes"], [(_stamp(t), n) for t, n in k["gaps"]]) if k["gaps"] else "None."
     odd = (_table(["After settlement", "Next one came after"], [(_stamp(t), d) for t, d in f["irregular"]])
            if f["irregular"] else "None.")
+    totals = [sum(column) for column in zip(*windows.values())]
     return f"""# Data report
 
 Source: {cfg["base_url"]}, {cfg["symbol"]}, category `linear`. Made {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.
@@ -47,10 +52,21 @@ Nothing was filled in or corrected. Invalid candles are counted here and left in
 ### Missing minutes
 {gaps}
 
-### Smallest price step
-The spec assumes a tick of 0.1. Months in which the step seen in the data changed:
+## Entry windows lost to missing minutes
+Weekdays from {cfg["first_entry_day"]}, New York dates. Every minute since the start of the earliest range is needed.
+"Lost" has a minute missing before the window opens. "Maybe lost" has one missing only inside the window, which matters only if no setup came before it.
 
-{_table(["From", "Step"], steps)}
+{_table(["Window (New York)", "Windows", "Lost", "Maybe lost"],
+        [(name, *counts) for name, counts in windows.items()] + [("All", *totals)])}
+
+## By month
+Price step: the largest step that fits every price that month. The spec assumes a tick of 0.1.
+Opens at previous close: share of consecutive candles. If it is near 100%, the open-if-worse rule (spec 7.5) will rarely trigger.
+Irregular funding: intervals that differ from the usual one, in the month they end.
+
+{_table(["Month", "Missing minutes", "Price step", "Opens at previous close", "Funding settlements", "Irregular funding"],
+        [(m["month"], f'{m["missing"]:,}', _or_none(m["price_step"], "g"), _or_none(m["opens_at_previous_close"], ".1%"),
+          m["funding"], m["funding_irregular"]) for m in months])}
 
 ## Funding
 {_table(["Check", "Result"], [
@@ -64,7 +80,7 @@ The spec assumes a tick of 0.1. Months in which the step seen in the data change
 {odd}
 
 ## Gate G1
-Not signed. Shivek decides.
+Not signed here. Shivek decides, and records the data source in `reports/gates.md`.
 """
 
 
@@ -81,9 +97,13 @@ def run_data(cfg, report_path):
     klines.to_parquet(folder / "klines_1m.parquet", index=False)
     funding.to_parquet(folder / "funding.parquet", index=False)
 
+    start, end = cfg["start"], cfg["end"]
+    funding_result = data.funding_quality(funding, start, end)
+    last_day = (end.tz_convert(sessions.NEW_YORK) - data.MINUTE).date()
     report_path.write_text(data_report(
-        cfg, data.kline_quality(raw_klines, cfg["start"], cfg["end"]),
-        data.funding_quality(funding), data.price_step_changes(klines)))
+        cfg, data.kline_quality(raw_klines, start, end), funding_result,
+        data.monthly_quality(klines, funding, funding_result["irregular"], start, end),
+        sessions.windows_hit_by_gaps(data.missing_minutes(klines, start, end), cfg["first_entry_day"], last_day)))
     print(f"Wrote {report_path}")
 
 

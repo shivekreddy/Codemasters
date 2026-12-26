@@ -177,20 +177,60 @@ def test_quality_report_counts_every_problem():
         (utc("2024-05-15 00:00"), 1), (utc("2024-05-15 00:03"), 2), (utc("2024-05-15 00:08"), 2)]
 
 
+EIGHT_HOURS = pd.Timedelta(hours=8)
+
+
+def funding_frame(times, rate=0.0001):
+    return pd.DataFrame({"time": [utc(t) for t in times], "rate": rate})
+
+
 def test_funding_quality_finds_a_missing_settlement():
-    eight = pd.Timedelta(hours=8)
-    times = [utc("2024-01-01") + i * eight for i in (0, 1, 2, 4, 5)]
-    funding = pd.DataFrame({"time": times, "rate": 0.0001})
-    q = data.funding_quality(funding)
+    q = data.funding_quality(
+        funding_frame(["2024-01-01 00:00", "2024-01-01 08:00", "2024-01-01 16:00", "2024-01-02 08:00",
+                       "2024-01-02 16:00"]), utc("2024-01-01"), utc("2024-01-03"))
     assert q["records"] == 5
-    assert q["usual_interval"] == eight
+    assert q["usual_interval"] == EIGHT_HOURS
     assert q["irregular"] == [(utc("2024-01-01 16:00"), pd.Timedelta(hours=16))]
 
 
-def test_price_step_reports_the_month_the_tick_changed():
-    raw = raw_frame([
-        candle(ms("2022-01-03"), "100.0", "100.5", "99.5", "100.0"),
-        candle(ms("2022-02-03"), "100.0", "101.0", "99.5", "100.0"),
-        candle(ms("2022-03-03"), "100.0", "100.1", "99.8", "100.0"),
-    ])
-    assert data.price_step_changes(data.clean_klines(raw)) == [("2022-01", 0.5), ("2022-03", 0.1)]
+def test_funding_missing_at_either_end_of_the_period_is_irregular():
+    q = data.funding_quality(
+        funding_frame(["2024-01-01 08:00", "2024-01-01 16:00", "2024-01-02 00:00"]),
+        utc("2024-01-01"), utc("2024-01-03"))
+    assert q["irregular"] == [
+        (utc("2024-01-01 00:00"), EIGHT_HOURS), (utc("2024-01-02 00:00"), pd.Timedelta(hours=24))]
+
+
+def test_funding_a_millisecond_off_is_not_irregular():
+    q = data.funding_quality(
+        funding_frame(["2024-01-01 00:00:00.001", "2024-01-01 08:00", "2024-01-01 15:59:59.999"]),
+        utc("2024-01-01"), utc("2024-01-02"))
+    assert q["irregular"] == []
+
+
+def test_monthly_table_describes_each_month_separately():
+    jan, feb = ms("2022-01-31 23:58"), ms("2022-02-01 00:00")
+    clean = data.clean_klines(raw_frame([
+        candle(jan, "100.0", "100.5", "99.5", "100.0"),
+        candle(jan + MINUTE, "100.0", "100.5", "99.5", "100.5"),    # opens at the previous close
+        candle(feb, "100.4", "100.5", "99.8", "100.0"),             # does not
+        candle(feb + MINUTE, "100.0", "100.1", "99.8", "100.0"),    # does
+        candle(feb + 3 * MINUTE, "100.0", "100.1", "99.8", "100.0"),  # after a gap: no comparison
+    ]))
+    funding = funding_frame(["2022-01-31 16:00", "2022-02-01 00:00", "2022-02-01 08:00", "2022-02-02 00:00"])
+    start, end = utc("2022-01-31 23:58"), utc("2022-02-01 00:05")
+    irregular = [(utc("2022-02-01 08:00"), pd.Timedelta(hours=16))]
+    assert data.monthly_quality(clean, funding, irregular, start, end) == [
+        {"month": "2022-01", "missing": 0, "price_step": 0.5, "opens_at_previous_close": 1.0,
+         "funding": 1, "funding_irregular": 0},
+        {"month": "2022-02", "missing": 2, "price_step": 0.1, "opens_at_previous_close": 0.5,
+         "funding": 3, "funding_irregular": 1},
+    ]
+
+
+def test_monthly_table_keeps_a_month_with_no_data():
+    clean = data.clean_klines(raw_frame([candle(ms("2022-01-31 23:59")), candle(ms("2022-03-01 00:00"))]))
+    rows = data.monthly_quality(clean, funding_frame(["2022-01-31 16:00"]), [],
+                                utc("2022-01-31 23:59"), utc("2022-03-01 00:01"))
+    assert rows[1] == {"month": "2022-02", "missing": 28 * 1440, "price_step": None,
+                       "opens_at_previous_close": None, "funding": 0, "funding_irregular": 0}

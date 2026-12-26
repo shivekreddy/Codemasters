@@ -1,2 +1,2 @@
 id,utc_time,git_commit,spec_version,period,changed_parameter,trades,win_rate,average_r,lower_95_bound,max_drawdown,verdict,note
-1,2026-12-26T11:24Z,09b93f4,1.0,synthetic random walk (seeds 1-3; not market data),none,241/244/250,22.8%/20.1%/26.8%,-0.224/-0.348/-0.164,not measured,not measured,n/a,Self-test of the reference version. Not evidence about the strategy
+1,2026-12-26T11:37Z,not applicable,1.1,none,spec v1.0 to v1.1,not measured,not measured,not measured,not measured,not measured,n/a,Rule change made before any run on real data. No run

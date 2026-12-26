@@ -197,11 +197,16 @@ def clean_funding(raw):
     return clean.sort_values("time", ignore_index=True)
 
 
-def kline_quality(raw, start, end):
-    """Everything CLAUDE.md phase 1 asks to be reported, for the period [start, end)."""
-    clean = clean_klines(raw)
+def missing_minutes(clean, start, end):
+    """Sorted open times in [start, end) that have no candle."""
     minutes = pd.date_range(start, end, freq="min", inclusive="left")
-    missing = minutes.difference(pd.DatetimeIndex(clean["open_time"]))
+    return minutes.difference(pd.DatetimeIndex(clean["open_time"]))
+
+
+def kline_quality(raw, start, end):
+    """Counts over the whole period [start, end)."""
+    clean = clean_klines(raw)
+    missing = missing_minutes(clean, start, end)
     run = (missing.to_series().diff() != MINUTE).cumsum()
     gaps = [(times.iloc[0], len(times)) for _, times in missing.to_series().groupby(run)]
     body = clean[["open", "close"]]
@@ -209,7 +214,7 @@ def kline_quality(raw, start, end):
     return {
         "first": clean["open_time"].iloc[0],
         "last": clean["open_time"].iloc[-1],
-        "expected": len(minutes),
+        "expected": len(clean) + len(missing),
         "candles": len(clean),
         "missing": len(missing),
         "gaps": gaps,
@@ -220,26 +225,53 @@ def kline_quality(raw, start, end):
     }
 
 
-def funding_quality(funding):
-    step = funding["time"].diff()
-    usual = step.mode().iloc[0]
-    odd = step.notna() & (step != usual)
-    return {
-        "records": len(funding),
-        "first": funding["time"].iloc[0],
-        "last": funding["time"].iloc[-1],
-        "usual_interval": usual,
-        "irregular": [(funding["time"].iloc[i - 1], step.iloc[i]) for i in np.flatnonzero(odd)],
-    }
+def funding_quality(funding, start, end):
+    """irregular lists (time, interval that followed it) where that is not the usual one.
+
+    The start of the period counts as a settlement time, so that records missing
+    at either end are found too. Times are rounded to the minute (spec section 6).
+    """
+    times = funding["time"].dt.round("min")
+    usual = times.diff().mode().iloc[0]
+    irregular = [(times[i - 1], times[i] - times[i - 1])
+                 for i in range(1, len(times)) if times[i] - times[i - 1] != usual]
+    first, last = times.iloc[0], times.iloc[-1]
+    if first - start >= usual:
+        irregular.insert(0, (start, first - start))
+    if end - last > usual:
+        irregular.append((last, end - last))
+    return {"records": len(funding), "first": first, "last": last,
+            "usual_interval": usual, "irregular": irregular}
 
 
-def price_step_changes(clean):
-    """Months in which the smallest price step differs from the month before."""
-    cents = (clean[["open", "high", "low", "close"]] * 100).round().astype("int64")
-    month = clean["open_time"].dt.strftime("%Y-%m")
-    changes = []
-    for name, group in cents.groupby(month):
-        step = float(np.gcd.reduce(group.to_numpy(), axis=None)) / 100
-        if not changes or changes[-1][1] != step:
-            changes.append((name, step))
-    return changes
+def _month(times):
+    return times.strftime("%Y-%m")
+
+
+def _price_step(prices):
+    """Largest step that every price in the frame is a multiple of."""
+    cents = (prices * 100).round().astype("int64").to_numpy()
+    return float(np.gcd.reduce(cents, axis=None)) / 100
+
+
+def monthly_quality(clean, funding, irregular, start, end):
+    """One row per UTC month. An irregular interval belongs to the month it ends in."""
+    follows = clean["open_time"].diff() == MINUTE
+    same = clean["open"] == clean["close"].shift()
+    candles = clean.assign(follows=follows, same=same & follows).groupby(_month(clean["open_time"].dt))
+    missing = _month(missing_minutes(clean, start, end)).value_counts()
+    settled = _month(funding["time"].dt.round("min").dt).value_counts()
+    odd = [_month(min(after + interval, end - MINUTE)) for after, interval in irregular]
+    rows = []
+    for month in [_month(first) for first, _ in _months(start, end)]:
+        group = candles.get_group(month) if month in candles.groups else None
+        pairs = 0 if group is None else group["follows"].sum()
+        rows.append({
+            "month": month,
+            "missing": int(missing.get(month, 0)),
+            "price_step": None if group is None else _price_step(group[["open", "high", "low", "close"]]),
+            "opens_at_previous_close": float(group["same"].sum() / pairs) if pairs else None,
+            "funding": int(settled.get(month, 0)),
+            "funding_irregular": odd.count(month),
+        })
+    return rows
