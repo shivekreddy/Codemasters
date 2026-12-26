@@ -1,0 +1,6 @@
+# Price data never goes in Git.
+data/*
+!data/.gitkeep
+# The repository root ignores *.csv; the trial log must be tracked.
+!reports/trials.csv
+.pytest_cache/

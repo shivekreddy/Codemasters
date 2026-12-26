@@ -1,0 +1,22 @@
+[project]
+name = "trading-agent"
+version = "0.1.0"
+description = "Honest test of the Silver Bullet baseline on BTC perpetuals (research only, no live trading)"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "requests>=2.32",
+    "tzdata>=2024.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

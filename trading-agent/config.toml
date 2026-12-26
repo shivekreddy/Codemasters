@@ -1,0 +1,10 @@
+# All settings. Strategy parameters are added in Phase 2, with the spec values.
+
+[data]
+# Bybit's docs list one host per region. EEA users are told to use
+# https://api.bybit.eu. Use only the host that is meant for where you are.
+base_url = "https://api.bybit.com"
+symbol = "BTCUSDT"
+start = 2021-12-20T00:00:00Z
+end = 2026-01-01T00:00:00Z  # exclusive: the last candle opens 2025-12-31 23:59 UTC
+folder = "data"
