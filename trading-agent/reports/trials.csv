@@ -1,2 +1,0 @@
-id,utc_time,git_commit,spec_version,period,changed_parameter,trades,win_rate,average_r,lower_95_bound,max_drawdown,verdict,note
-1,2026-12-26T11:37Z,not applicable,1.1,none,spec v1.0 to v1.1,not measured,not measured,not measured,not measured,not measured,n/a,Rule change made before any run on real data. No run
