@@ -176,7 +176,7 @@ script before it is built.
 | Error limit | 5 % | `freq_4` 88 | 5 % | Yes |
 | Ti justification | 2 s | `freq_4` 89 | 2 s | Yes |
 | Table columns, steps | From, To, P-Calculated, P-Simulated, Error, Ti, Ts | `freq_4` 1104 | same | Yes |
-| Table columns, ramps | Without Ts | `freq_4` 1105 | same | Yes (table exists, ramps not evaluated) |
+| Table columns, ramps | Without Ts | `freq_4` 1105 | same | Yes. Correction: the repo `freq_4` does evaluate ramps (`evaluate_ramp` line 733, commit 206a3ae) |
 | Red in report tables | Summary only | `freq_4` 1043 | Red | No |
 | FSM insensitivity | Own format | `freq_4` 1106 | Keep current format | Yes |
 

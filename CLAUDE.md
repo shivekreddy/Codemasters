@@ -77,12 +77,12 @@ named frt_8_plots_zoom, frt_9_rename_poc_to_cp and frt_10_rescale.
 | `freq_2_export_raw_data.py` | One CSV and one `.json` per case plus `export_manifest.json`. |
 | `freq_2b_export_selected_cases.py` | Only the cases switched on; for cases run in another model, pasted into the main run folder. |
 | `freq_3_export_plots.py` | PNG of Plot 1 to 3 per case. |
-| `freq_4_compliance_check.py` | Thresholds, droop, Ti, Ts, oscillation, insensitivity; writes `freq_results.xlsx` (Summary plus report tables 4-2 to 4-10). Ramp cases not evaluated yet. Also runs from the command line. |
+| `freq_4_compliance_check.py` | Thresholds, droop, Ti, Ts, oscillation, insensitivity; writes `freq_results.xlsx` (Summary plus report tables 4-2 to 4-10). Ramp cases are evaluated (ramps detected in the CP frequency, Ti as the lag over the middle 50 % of the ramp). Also runs from the command line. |
 
 Tests: `Working Scripts/tests/` (FRT check, frequency check, captions, paths).
 
 Known open points (see `Working Scripts/README.md` section 9): NNWZ values still hard coded in the
-check `CONFIG` dicts (Pmax 189.6 MW, 247 A base), FRT stop time 15 s, ramp cases not evaluated.
+check `CONFIG` dicts (Pmax 189.6 MW, 247 A base), FRT stop time 15 s. (Ramp cases are evaluated since commit 206a3ae; the README note is out of date.)
 
 ## 2. Standalone FRT: 3 single-file scripts
 
