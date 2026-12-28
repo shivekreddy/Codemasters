@@ -40,7 +40,69 @@ def load_yaml(path: str) -> dict:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found:\n  {path}")
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        data = yaml.safe_load(f) or {}
+    if os.path.basename(path) == CONFIG_NAME:
+        check_config(data, path)
+    return data
+
+
+# Start check of the project config (eon_config.yaml): every field still on
+# ENTER, and every number that is not a number, is listed and the script stops.
+PLACEHOLDER = "ENTER"
+NUMBER_FIELDS = ("plant.poc_voltage_kv", "reactive_power.inverter_imax_pu",
+                 "reactive_power.inverter_smax_pu")
+
+
+def _placeholders(node, prefix=""):
+    out = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            out += _placeholders(v, f"{prefix}.{k}" if prefix else str(k))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            out += _placeholders(v, f"{prefix}[{i}]")
+    elif isinstance(node, str) and node.strip().upper().startswith(PLACEHOLDER):
+        out.append((prefix, node.strip()))
+    return out
+
+
+def _value(cfg, dotted):
+    node = cfg
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def config_problems(cfg: dict) -> list:
+    """[(field, problem)] of eon_config.yaml; empty = filled in."""
+    problems = _placeholders(cfg)
+    seen = {f for f, _ in problems}
+    for f in NUMBER_FIELDS:
+        v = _value(cfg, f)
+        if f not in seen and not _number(v):
+            problems.append((f, f"number expected, got {v!r}"))
+    f = "reactive_power.inverter_u_range_pu"
+    v = _value(cfg, f)
+    if f not in seen and not (isinstance(v, list) and len(v) == 2 and all(_number(x) for x in v)
+                              and v[0] < v[1]):
+        problems.append((f, f"two numbers [low, high] expected, got {v!r}"))
+    return problems
+
+
+def check_config(cfg: dict, path: str) -> None:
+    """Raise RuntimeError listing every field of eon_config.yaml to fill in."""
+    problems = config_problems(cfg)
+    if problems:
+        width = max(len(f) for f, _ in problems)
+        raise RuntimeError("\n".join([f"Project config not filled in ({path}):"]
+                                     + [f"  {f:{width}s} : {p}" for f, p in problems]
+                                     + ["Fill in these fields and run again."]))
 
 
 def config_path(script_file: str) -> str:

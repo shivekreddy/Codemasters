@@ -1,15 +1,20 @@
 # ==============================================================================
 # EON STUDIES: PROJECT CONFIGURATION (reactive power capability)
 # ==============================================================================
-# Separate from the dynamic studies (Working Scripts): the EON phase comes
+# Separate from the dynamic studies (Dynamic Studies folder): the EON phase comes
 # first and needs only the plant, the load flow model and these settings.
 # Units: MW, Mvar, kV, pu.
+#
+# Replace every value that starts with ENTER by the project value. The text
+# after ENTER says what to enter. The EON scripts check this file when they
+# start: if a field still says ENTER, or a number is not a number, they list
+# all such fields and stop without touching the model.
 # ==============================================================================
 
 project:
-  name:   "NNWZ Novar"
-  number: "10512392"
-  author: "Shivek Reddy"
+  name:   "ENTER project or plant name"
+  number: "ENTER project number"
+  author: "ENTER engineer responsible"
 
 # ------------------------------------------------------------------------------
 # PLANT
@@ -23,15 +28,15 @@ plant:
   installed_mw:   null       # installed inverter capacity [MW], upper bound of the
                              # Pmax search; null = sum of the inverter ratings in the model
   contracted_pmax_mw: null   # contracted / declared Pmax [MW] to compare the result with
-  poc_voltage_kv: 220.0      # nominal POC voltage U_nom [kV] (kV values in the tables)
+  poc_voltage_kv: "ENTER nominal voltage at the CP [kV]"   # kV values in the tables
   # Electricity storage module (NBNL ESMCVD 2.0): "esm" = N-ESM, meets the
   # PPM requirements (ESMCVD 3.1); every case is also run charging.
   # (ppm | oppm for a power park module)
-  module:         "esm"
+  module:         "ENTER module kind: esm, ppm or oppm"
   # ESM type by the maximum capacity ONLY (ESMCVD 3.1, Figure 1.1): type D at
   # Pmax >= 60 MW. Unlike a PGM, a connection at 110 kV or above does NOT make
   # an ESM type D. eon_1 checks this against the Pmax of the run.
-  module_type:    "D"
+  module_type:    "ENTER module type: A, B, C or D"
 
 # Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
 #   max_mw: null = plant.installed_mw, else the sum of the inverter ratings
@@ -66,12 +71,12 @@ requirements:
 # POWERFACTORY MODEL (exact loc_name of each element)
 # ------------------------------------------------------------------------------
 elements:
-  base_case:     "GCC_BaseCase"                 # study case copied for every case
-  poc_busbar:    "TenneT HV Station"            # ElmTerm: POC voltage
-  poc_breaker:   "POC Breaker"                  # ElmCoup: P and Q at the POC
-  external_grid: "TenneT Network"               # ElmXnet: its voltage setpoint sets U at the POC
-  station_ctrl:  "Station Control"              # ElmStactrl: Q setpoint at the POC (qsetp)
-  pfc_ctrl:      "Power-Frequency Controller"   # ElmSecctrl: P setpoint at the POC (psetp)
+  base_case:     "ENTER name of the study case that every case is copied from"
+  poc_busbar:    "ENTER loc_name of the CP busbar (ElmTerm): CP voltage"
+  poc_breaker:   "ENTER loc_name of the CP breaker (ElmCoup): P and Q at the CP"
+  external_grid: "ENTER loc_name of the external grid (ElmXnet): its voltage setpoint sets U at the CP"
+  station_ctrl:  "ENTER loc_name of the station controller (ElmStactrl): Q setpoint at the CP"
+  pfc_ctrl:      "ENTER loc_name of the power frequency controller (ElmSecctrl): P setpoint at the CP"
   # Generating units checked for loading and terminal voltage: ALL inverters
   # of the plant (the limits must hold at every one), so normally null =
   # every in-service ElmGenstat / ElmPvsys / ElmSym in the model. Only to
@@ -79,7 +84,7 @@ elements:
   inverters:     null
   # Transformer tap positions written into every case: {name or pattern: tap},
   # absolute (e.g. 5) or relative to the neutral tap of the type ("+2").
-  # Ridderkerk: {"*2.5 MVA Tx": "+2"} (two positions above nominal so the
+  # Example: {"*2.5 MVA Tx": "+2"} (two positions above nominal so the
   # inverter terminals stay within their band). {} = taps as in the base case.
   tap_positions: {}
 
@@ -89,7 +94,7 @@ elements:
 #   <root>\EON Results\<EON run>\         workbook and diagrams of eon_2
 # ------------------------------------------------------------------------------
 paths:
-  root:    'C:\Users\SHIRED\Downloads\Results Export'
+  root:    "ENTER folder for all results, e.g. C:\\Users\\<you>\\GCC Results"
   eon_run: null      # null = latest EON_* run
 
 # ------------------------------------------------------------------------------
@@ -145,9 +150,9 @@ reactive_power:
   # Inverter limits: a case fulfils the requirement only when every inverter
   # terminal voltage is within this band and no inverter current exceeds the
   # limit (datasheet, e.g. SUN2000-115KTL: 0.85-1.10 pu). These usually set Pmax.
-  inverter_u_range_pu: [0.85, 1.10]
-  inverter_imax_pu:    1.0          # current [pu of rating] (= unit loading / 100)
-  inverter_smax_pu:    1.0          # apparent power [pu of the rating in the model, sgn x ngnum]
+  inverter_u_range_pu: "ENTER inverter terminal voltage band from the datasheet [pu], e.g. [0.85, 1.10]"
+  inverter_imax_pu:    "ENTER inverter current limit [pu of rating], e.g. 1.0"        # (= unit loading / 100)
+  inverter_smax_pu:    "ENTER inverter apparent power limit [pu of the rating in the model, sgn x ngnum], e.g. 1.0"
   # Inverter P-Q capability from the datasheet / type test, for the inverter
   # P-Q diagram of eon_4: [[Q, P], ...] in pu of the inverter rating, Q + supply
   # (lagging), both sides, e.g. [[-0.6, 0], [-0.6, 0.8], [0, 1.0], [0.6, 0.8], [0.6, 0]].
@@ -155,14 +160,13 @@ reactive_power:
   inverter_pq_curve:   null
   # Precision of the terminal voltage check: 3 = strict (1.1004 passes,
   # 1.1006 fails); 2 = as the voltages are reported in the memos, anything
-  # shown as 1.10 passes (up to 1.1049). Ridderkerk Rev D used 2 (Table 4-1:
-  # case 7 Umax "1.10" at 0.95 MW accepted).
+  # shown as 1.10 passes (up to 1.1049).
   inverter_u_decimals: 3
   # Where the terminal voltage limit is checked: null = at the inverter
   # terminals (recommended: the inverter's range applies there). A busbar
   # name / pattern list, e.g. ["ZVK*"], checks it at those LV station busbars
-  # instead (Ridderkerk Rev D Table 4-1 read 1.10 pu at the ZVK busbar while
-  # the inverter terminals, after the LV cable, were at 1.11 pu).
+  # instead (when a memo reports the voltage at the LV station busbar rather
+  # than at the inverter terminals after the LV cable).
   inverter_u_busbars: null
 
   # Six-point procedure (NBNL 4.2.8): P of the low / medium / high points
