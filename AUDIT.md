@@ -20,7 +20,7 @@ is not in the code is marked "unknown".
 | File | What it really does | Used by | Verdict |
 |---|---|---|---|
 | `gcc_common.py` (1848 lines) | Config and grid code loading, folder and latest-run resolution, run and export manifests, element lookup, recorded variable lists (`RECORD_VARS_FRT` line 167, `RECORD_VARS_FREQ` line 209), plot helpers (`set_xrange` 520, `set_yrange` 545, `add_x_ref_line` 579, `curve_label` 623, `make_graph` 649), plot export with ComWr (1487), FRT raw export (1729) | every FRT and Frequency script except `frt_5`, `freq_4`, `frt_plots_zoom`, `frt_gu_current_247A`, `frt_7` and the tools | Keep. Becomes the one place for plot settings (Phase 4) |
-| `project_config_update.yaml` | The project config. Holds a 65.05 MW plant (line 37), stop time 15 s (line 144), reduced P 0.93 for Qmax/Qmin (lines 150 to 151) | all suite scripts | Keep as `project_config_example.yaml`; add a blank commented `project_config.yaml` |
+| `project_config_update.yaml` | The project config, filled in for one project | all suite scripts | The toolbox gets a blank `project_config.yaml` with ENTER placeholders (section 6). The filled file stays in the development area, for the equality test only |
 | `netherlands_NC-RfG-TypeD.yaml` | Grid code requirements, FRT scenarios (lines 338 to 342), frequency step sequences (lines 201 to 298), k range 2 to 6 (line 358) | `frt_1`, `freq_1`, `frt_5` (warning check) | Keep. Never edited per project |
 
 ### 1.2 FRT
@@ -184,9 +184,12 @@ script before it is built.
 
 ## 3. Hard-coded project values
 
+The numbers below are project values. The values themselves do not matter: every one moves to the
+project config as an ENTER placeholder (section 6), and no project value stays in a script.
+
 | Value | File and line | Note |
 |---|---|---|
-| Pmax 189.6 MW | `frt_5` 72; `freq_4` 79, 85 (`P_avail_MW`) | The config says 65.05 MW (line 37): the config and both checks disagree today |
+| Pmax 189.6 MW | `frt_5` 72; `freq_4` 79, 85 (`P_avail_MW`) | Read from `plant.pmax_mw` in the config |
 | POC 110 kV, current base 995 A | `frt_5` 74 to 76 | Derive from Pmax and U |
 | GU 800 V, report base 247 A, scale 0.93458, Iq cap 1.07, current cap 1.08 | `frt_5` 79 to 83 | F2: derive from rated and report current |
 | Setpoints 176.33 MW, ±62.57 Mvar | `frt_5` 103 to 104 | = 0.93 × 189.6 and 0.33 × 189.6; derive from Pmax and the config |
@@ -243,19 +246,67 @@ cleaned. pyflakes reports 10 unused variables or imports and empty f-strings in 
 5. **Location text**: `CP` on FRT and frequency plots?
 6. **Two plants**: GU tables for both plants (as now), or only the GU furthest from the CP?
 7. **Marker values**: shown (guideline examples) or "Line Only" (your choice last week)?
-8. **FRT P setpoint**: the spec says 100 % Pmax for all cases; the config runs Qmax and Qmin at 93 %
-   (`frt_reduced_p`). Keep 93 % as a DNV choice, or follow the spec?
-9. **Pmax**: the config has 65.05 MW, the checks 189.6 MW. Which plant is the example config, and
-   which value is right for it?
-10. **Asterisk rule**: frt_5 puts the asterisk on k when the current limit is reached; the spec puts
+8. **FRT P setpoint**: the spec says 100 % Pmax for all cases; the config runs Qmax and Qmin at a
+   reduced factor (`frt_reduced_p`). Keep the reduced factor as a project field (ENTER placeholder), or
+   follow the spec and drop it?
+9. **Asterisk rule**: frt_5 puts the asterisk on k when the current limit is reached; the spec puts
     it on k below the setting for any **other** reason. Follow the spec?
-11. **Frequency Ts limit**: 30 s for LFSM-U and FSM in freq_4; the spec says 20 s for a PPM. Change to
+10. **Frequency Ts limit**: 30 s for LFSM-U and FSM in freq_4; the spec says 20 s for a PPM. Change to
     20 s?
-12. **Frequency stop time**: one stop time (330 s) for all, or per study (270 / 150 / 330 s) as the spec?
-13. **Phase 1 equality test**: please send one NNWZ FRT export (`FRT Raw Data\<run>`) and one
+11. **Frequency stop time**: one stop time (330 s) for all, or per study (270 / 150 / 330 s) as the spec?
+12. **Phase 1 equality test**: please send one NNWZ FRT export (`FRT Raw Data\<run>`) and one
     frequency export (`Freq Raw Data\<run>`). Neither is in the repo, so "identical results" cannot be
     shown without them.
-14. **DNV Word template** for the manual (Phase 6).
-15. **Inspection script**: before Phase 4 I will write one read-only script to report the PowerFactory
+13. **DNV Word template** for the manual (Phase 6).
+14. **Inspection script**: before Phase 4 I will write one read-only script to report the PowerFactory
     attributes for axis ticks, axis titles, legend position, y-constant lines and the ComWr EMF value.
     You run it once on one case. Agreed?
+15. **Study settings** (section 6, group B): move the TenneT test settings (fault time, stop times,
+    frequency P setpoint) out of the project config into the grid code YAML?
+16. **Tool settings** (section 6, group C): keep their safe defaults in the blank config?
+
+---
+
+## 6. Deployment-ready config (your instruction of 2026-12-28)
+
+The toolbox must be ready to use: no project value in any script or config. The blank config tells the
+user what to enter, and the scripts refuse to run until it is filled in.
+
+**Placeholder format.** The value itself says what to enter, so the user cannot miss it:
+
+```yaml
+plant:
+  pmax_mw:        "ENTER plant size: rated active power at the CP [MW]"
+  poc_voltage_kv: "ENTER nominal voltage at the CP [kV]"
+elements:
+  poc_busbar:     "ENTER loc_name of the CP busbar (ElmTerm)"
+  gu_busbar2:     null    # second plant: loc_name of its GU busbar, or leave null for one plant
+```
+
+**Check at start.** Every script reads the config and, before it touches the model, lists **every**
+field still starting with `ENTER`, plus every number field that is not a number, and stops:
+
+```
+Project config not filled in (project_config.yaml):
+  plant.pmax_mw      : ENTER plant size: rated active power at the CP [MW]
+  elements.poc_busbar: ENTER loc_name of the CP busbar (ElmTerm)
+Fill in these fields and run again.
+```
+
+No fallback value is ever used. Optional fields are `null` with a comment, never ENTER.
+
+**What goes where:**
+
+| Group | Fields | Where | Value shipped |
+|---|---|---|---|
+| A. Project data | project name, number, client, author, date; technology, module type; Pmax, CP voltage, Q factor; all element `loc_name`s, base case name; legend names; results folder (`paths.root`); k setting; GU nominal voltage, rated current, report current base, Iq and total current limits; inverter protection settings (now in `frt_5` 108 to 110); reduced P factor (question 8) | `project_config.yaml` | ENTER placeholder |
+| B. TenneT study settings | fault time 10 s, FRT stop time, frequency stop times, frequency P = 70 % Pmax, Ti,90 / Ts limits, P recovery | grid code YAML (question 15) | Filled, from the spec. Never edited per project |
+| C. Tool settings | `setup_only: true`, `run_sim_only: false`, `sim_timeout_s`, integration step, `frt_run` / `freq_run: null` | `project_config.yaml` | Safe default (question 16) |
+| D. Derived | POC current base (from Pmax and CP voltage), P and Q setpoints, GU current scale (rated / report current) | calculated in the scripts | none |
+
+**Script settings at the top** (`RUN_FOLDER`, `CASE_FILTER`, `CHECK_CASE`, ...) ship as `None` = latest
+run, all cases. `DRY_RUN = True` stays the default in every script that changes the model.
+
+The `CONFIG` dicts in `frt_5` and `freq_4` keep only evaluation settings (tolerances, windows); every
+project value in them is read from the project config instead.
+

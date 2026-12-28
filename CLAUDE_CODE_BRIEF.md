@@ -57,8 +57,7 @@ GCC_Toolbox/
   README.md                       which study, which scripts, in what order (one page)
   User Manual/
   Dynamic Studies/
-    project_config.yaml           blank template, every field commented
-    project_config_example.yaml   filled-in example
+    project_config.yaml           blank: every project field is an ENTER placeholder
     netherlands_NC-RfG-TypeD.yaml
     gcc_common.py
     FRT/
@@ -88,8 +87,10 @@ Change nothing. Write `AUDIT.md` with:
 - Create the structure and copy the scripts to keep.
 - Move the hard-coded values to the config. Known so far: Pmax 189.6 MW and the 247 A current base in
   the check scripts' `CONFIG` dicts, the GU current scale (F2) and the target fault durations (F1).
-- A missing or empty required value must **stop** the script with a clear message that names the field.
-  Never fall back to an NNWZ value.
+- Ready for deployment: no project value in any script or config in `GCC_Toolbox/`. Project fields
+  ship as ENTER placeholders that say what to enter (e.g. "ENTER plant size: rated active power at the
+  CP [MW]"). At start, every script lists all fields still on ENTER (or not a number where a number is
+  needed) and stops. Never fall back to a project value. Layout: AUDIT.md section 6.
 - Keep the calculations unchanged here.
 
 **Done when:** the new check scripts give the same results as the old ones on the same exported NNWZ
@@ -178,7 +179,7 @@ Contents:
 2. Which scripts for which study (one-page overview)
 3. Installation and first set-up (PowerFactory, Python, packages, ComPython objects)
 4. Preparing the PowerFactory model
-5. The project config, field by field, with units, sign conventions and an example
+5. The project config, field by field, with units and sign conventions
 6. FRT: step by step, with expected output after each step
 7. Frequency response: step by step
 8. Reactive power capability (EON): step by step
@@ -207,7 +208,8 @@ Collect the answers in Phase 0:
 ## Finished when
 
 - A colleague can run a study using only `GCC_Toolbox/` and the manual.
-- No NNWZ value remains outside the example config.
+- No project value anywhere in `GCC_Toolbox/`: the shipped config holds only ENTER placeholders,
+  grid code values and safe tool defaults.
 - Every row in the Phase 0 gap table is fixed, or listed as open with a reason.
 - Tests pass, and the user has completed the PowerFactory checklist.
 - The development scripts are unchanged. After release, fixes are made only in `GCC_Toolbox/`.
