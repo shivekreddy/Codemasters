@@ -22,7 +22,7 @@
 #   gcc_common.py: in Dynamic Studies (one folder up from this script)
 #
 # Author  : GCC Automation Team
-# Version : 5.8
+# Version : 5.10
 #
 # CHANGELOG v5.9 -> v5.10
 # -----------------------
