@@ -1,0 +1,132 @@
+# ==============================================================================
+# GCC TOOLBOX: PROJECT CONFIGURATION (dynamic studies: FRT and frequency)
+# ==============================================================================
+# This is the only file to edit for a new project.
+#
+# Replace every value that starts with ENTER by the project value. The text
+# after ENTER says what to enter. Every script checks this file when it
+# starts: if a field still says ENTER, or a number is not a number, the script
+# lists all such fields and stops without touching the model.
+#
+# Fields set to null are optional; the comment says when to fill them in.
+# Units: power [MW, Mvar], voltage [kV or p.u.], time [s], current [p.u.].
+# The TenneT study settings (fault time, stop times, frequency P setpoint,
+# limits) are in the grid code file and are not edited per project.
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# PROJECT
+# ------------------------------------------------------------------------------
+project:
+  name:    "ENTER project or plant name"
+  number:  "ENTER project number"
+  client:  "ENTER client name"
+  country: "ENTER country"
+  author:  "ENTER engineer responsible"
+  date:    "ENTER date of this configuration, e.g. 2027-01-31"
+
+
+# ------------------------------------------------------------------------------
+# PLANT
+# ------------------------------------------------------------------------------
+plant:
+  technology:     "ENTER technology: pv, wind, storage or hybrid"
+  plant_type:     "ENTER plant type: type_1 (synchronous) or type_2 (converter based)"
+  module_type:    "ENTER NC RfG module type: A, B, C or D"
+  module_kind:    "ENTER module kind: PPM, OPPM, ESM or SPGM"
+  pmax_mw:        "ENTER plant size: rated active power at the CP [MW]"
+  poc_voltage_kv: "ENTER nominal voltage at the CP [kV]"
+  q_factor:       "ENTER reactive power factor: Qmax = q_factor x Pmax, e.g. 0.33"
+
+
+# ------------------------------------------------------------------------------
+# GRID CODE FILE (relative = next to this file). Not edited per project.
+# ------------------------------------------------------------------------------
+grid_code:
+  file: "netherlands_NC-RfG-TypeD.yaml"
+
+
+# ------------------------------------------------------------------------------
+# POWERFACTORY MODEL: the exact loc_name of each element
+# ------------------------------------------------------------------------------
+elements:
+  base_case:           "ENTER name of the study case that every case is copied from"
+  poc_busbar:          "ENTER loc_name of the CP busbar (ElmTerm): faults applied here"
+  poc_breaker:         "ENTER loc_name of the CP breaker (ElmCoup): P, Q and currents at the CP"
+  # GU terminal of each plant: the GU furthest from the CP within that plant
+  gu_busbar1:          "ENTER loc_name of the plant 1 GU terminal furthest from the CP (ElmTerm)"
+  inverter1:           "ENTER loc_name of the plant 1 representative inverter (ElmGenstat or ElmSym)"
+  gu_busbar2:          null   # second plant only: loc_name of its GU terminal furthest from the CP
+  inverter2:           null   # second plant only: loc_name of its representative inverter
+  external_grid:       "ENTER loc_name of the external grid (ElmXnet)"
+  station_ctrl:        "ENTER loc_name of the station controller (ElmStactrl)"
+  pfc_ctrl:            "ENTER loc_name of the power frequency controller (ElmSecctrl)"
+  freq_voltage_source: "ENTER loc_name of the AC voltage source for the frequency cases (ElmVac)"
+
+
+# ------------------------------------------------------------------------------
+# LEGEND NAMES in the plots and the column headers of the exports
+# ------------------------------------------------------------------------------
+plot_labels:
+  poc_busbar:  "CP"            # CP page: voltages
+  poc_breaker: "CP"            # CP page: power and currents
+  gu_busbar1:  "ENTER legend name of the plant 1 GU terminal, e.g. GU"
+  inverter1:   "ENTER legend name of the plant 1 inverter, e.g. Inverter"
+  gu_busbar2:  null            # second plant only: legend name of its GU terminal
+  inverter2:   null            # second plant only: legend name of its inverter
+
+
+# ------------------------------------------------------------------------------
+# RESULTS FOLDER
+#   Every script writes below root; the subfolders are created as needed.
+#   frt_run / freq_run: null = the latest run, or the name of a run folder.
+# ------------------------------------------------------------------------------
+paths:
+  root:     "ENTER folder for all results, e.g. C:\\Users\\<you>\\GCC Results"
+  frt_run:  null
+  freq_run: null
+
+
+# ------------------------------------------------------------------------------
+# RUN SETTINGS (safe defaults; change only when needed)
+# ------------------------------------------------------------------------------
+simulation:
+  setup_only:           true    # true = create the cases only, run nothing
+  run_sim_only:         false   # true = run the existing cases of the latest run
+  sim_timeout_s:        300     # time limit per case [s]
+  integration_step_s:   0.001   # RMS integration step [s]
+  a_stable_integration: 1       # 0 = per element, 1 = all elements, 2 = per element and composite
+  # FRT cases Qmax and Qmin may run at a reduced P to give priority to Q.
+  # The Q0 cases always run at 100 % Pmax.
+  frt_reduced_p_factor: "ENTER P factor for the Qmax and Qmin cases, e.g. 0.93; 1.0 for no reduction"
+  # Optional: FRT stop time [s]. Used only when it is longer than the stop
+  # time in the grid code file (simulate until a new steady state is reached).
+  frt_stop_time_s:      null
+
+
+# ------------------------------------------------------------------------------
+# PLANT CONTROL SETTINGS AND LIMITS (from the controller and inverter data)
+# ------------------------------------------------------------------------------
+controls:
+  k_factor:            "ENTER k-factor setting of the reactive current injection [p.u./p.u.], e.g. 5"
+  fsm_droop_percent:   "ENTER FSM droop setting [%], e.g. 5"
+  fsm_deadband_mhz:    "ENTER FSM deadband setting [mHz], e.g. 0"
+  p_min_reg_mw:        "ENTER minimum regulating level of the plant [MW], e.g. 0"
+
+inverter:
+  # Current limits in p.u. of the PowerFactory inverter element rating
+  # (the base of the exported GU currents)
+  max_current_pu:     "ENTER maximum phase current of the inverter [p.u. of the element rating], e.g. 1.08"
+  max_iq_pu:          "ENTER maximum reactive current of the inverter [p.u. of the element rating], e.g. 1.07"
+  # Optional, only when the report tables use another current base than the
+  # PowerFactory element: both values in A, otherwise leave both null.
+  element_rated_current_a: null
+  report_current_base_a:   null
+  # Inverter protection (GU terminal)
+  ov1_pu:      "ENTER overvoltage stage 1 [p.u.], e.g. 1.25"
+  ov1_ms:      "ENTER overvoltage stage 1 time [ms], e.g. 100"
+  uv1_pu:      "ENTER undervoltage stage 1 [p.u.], e.g. 0.80"
+  uv1_trip_ms: "ENTER undervoltage stage 1 time [ms], e.g. 2400"
+  uv2_pu:      "ENTER undervoltage stage 2 [p.u.], e.g. 0.30"
+  uv2_trip_ms: "ENTER undervoltage stage 2 time [ms], e.g. 800"

@@ -1,0 +1,201 @@
+# ==============================================================================
+# EON STUDIES: PROJECT CONFIGURATION (reactive power capability)
+# ==============================================================================
+# Separate from the dynamic studies (Working Scripts): the EON phase comes
+# first and needs only the plant, the load flow model and these settings.
+# Units: MW, Mvar, kV, pu.
+# ==============================================================================
+
+project:
+  name:   "NNWZ Novar"
+  number: "10512392"
+  author: "Shivek Reddy"
+
+# ------------------------------------------------------------------------------
+# PLANT
+# ------------------------------------------------------------------------------
+plant:
+  # Maximum capacity Pmax at the POC [MW]:
+  #   null  = DETERMINED by eon_1: the highest Pmax at which every RfG case
+  #           passes (P and Q both scale with Pmax), see pmax_search below
+  #   value = use this Pmax and check it
+  pmax_mw:        null
+  installed_mw:   null       # installed inverter capacity [MW], upper bound of the
+                             # Pmax search; null = sum of the inverter ratings in the model
+  contracted_pmax_mw: null   # contracted / declared Pmax [MW] to compare the result with
+  poc_voltage_kv: 220.0      # nominal POC voltage U_nom [kV] (kV values in the tables)
+  # Electricity storage module (NBNL ESMCVD 2.0): "esm" = N-ESM, meets the
+  # PPM requirements (ESMCVD 3.1); every case is also run charging.
+  # (ppm | oppm for a power park module)
+  module:         "esm"
+  # ESM type by the maximum capacity ONLY (ESMCVD 3.1, Figure 1.1): type D at
+  # Pmax >= 60 MW. Unlike a PGM, a connection at 110 kV or above does NOT make
+  # an ESM type D. eon_1 checks this against the Pmax of the run.
+  module_type:    "D"
+
+# Pmax search (plant.pmax_mw: null): bisection between min_mw and max_mw
+#   max_mw: null = plant.installed_mw, else the sum of the inverter ratings
+#   min_mw: null = 5 % of max_mw (halved further if that still fails)
+#   tol_mw: null = 0.01 MW (bisection step at the end; bracket reported)
+#   scan_above_mw / scan_step_mw: after the bisection, Pmax values above the
+#           result are tried (e.g. +0.25 ... +2.0 MW) in case a higher Pmax
+#           passes although one in between failed (taps, convergence); a
+#           higher pass is refined to tol_mw. 0 = no scan (each step is one
+#           run of every RfG case)
+pmax_search:
+  min_mw: null
+  max_mw: null
+  tol_mw: null
+  scan_above_mw: 2.0
+  scan_step_mw: 0.25
+  # Pmax reported and used for the cases: the search result rounded DOWN to
+  # this step [MW] (0.1: 229.892 -> 229.8). null / 0 = not rounded
+  round_down_mw: 0.1
+
+# ------------------------------------------------------------------------------
+# REQUIREMENTS
+#   file : requirements file (relative = next to this config)
+#   table: case table in that file; null = from module and POC voltage
+#          (ppm, < 300 kV -> ppm_lt_300kV)
+# ------------------------------------------------------------------------------
+requirements:
+  file:  "netherlands_RfG_reactive_power.yaml"
+  table: null
+
+# ------------------------------------------------------------------------------
+# POWERFACTORY MODEL (exact loc_name of each element)
+# ------------------------------------------------------------------------------
+elements:
+  base_case:     "GCC_BaseCase"                 # study case copied for every case
+  poc_busbar:    "TenneT HV Station"            # ElmTerm: POC voltage
+  poc_breaker:   "POC Breaker"                  # ElmCoup: P and Q at the POC
+  external_grid: "TenneT Network"               # ElmXnet: its voltage setpoint sets U at the POC
+  station_ctrl:  "Station Control"              # ElmStactrl: Q setpoint at the POC (qsetp)
+  pfc_ctrl:      "Power-Frequency Controller"   # ElmSecctrl: P setpoint at the POC (psetp)
+  # Generating units checked for loading and terminal voltage: ALL inverters
+  # of the plant (the limits must hold at every one), so normally null =
+  # every in-service ElmGenstat / ElmPvsys / ElmSym in the model. Only to
+  # leave units out: a name or a list of names / patterns, e.g. ["TS1-A*"]
+  inverters:     null
+  # Transformer tap positions written into every case: {name or pattern: tap},
+  # absolute (e.g. 5) or relative to the neutral tap of the type ("+2").
+  # Ridderkerk: {"*2.5 MVA Tx": "+2"} (two positions above nominal so the
+  # inverter terminals stay within their band). {} = taps as in the base case.
+  tap_positions: {}
+
+# ------------------------------------------------------------------------------
+# FOLDERS
+#   <root>\EON Reactive Power\<EON run>\  results of eon_1 (CSV + manifest)
+#   <root>\EON Results\<EON run>\         workbook and diagrams of eon_2
+# ------------------------------------------------------------------------------
+paths:
+  root:    'C:\Users\SHIRED\Downloads\Results Export'
+  eon_run: null      # null = latest EON_* run
+
+# ------------------------------------------------------------------------------
+# ELEMENT LOADING CHECK (eon_3_element_loading.py)
+# ------------------------------------------------------------------------------
+element_check:
+  study_folder: null           # Study Cases folder, e.g. "EON_2026-12-01_10-00-00"; null = newest EON_*
+                               # (also used by eon_6)
+
+# ------------------------------------------------------------------------------
+# REPORT FIGURES (eon_4_capability_figures.py): capability lines on or off.
+# Read when eon_4 runs: switch and run eon_4 again, no new eon_1 run needed.
+# ------------------------------------------------------------------------------
+figures:
+  plant_capability:    true    # blue line in the U-Q / P-Q overviews (needs sweeps in eon_1)
+  inverter_capability: true    # red line in the P-Q overview (all inverters together)
+  case_capability:     true    # blue bar in each case plot (needs case_capability in eon_1)
+
+# ------------------------------------------------------------------------------
+# REPORT: single line diagrams per case (eon_6_sld_export.py)
+# ------------------------------------------------------------------------------
+report:
+  sld_diagram: null            # diagram (IntGrfnet) to export; null = the first in Diagrams
+  sld_format:  "png"           # png | pdf | svg | emf
+
+# ------------------------------------------------------------------------------
+# REACTIVE POWER CAPABILITY STUDY SETTINGS
+# ------------------------------------------------------------------------------
+reactive_power:
+  # Cases: reference case 00 (U 1.0, P 100 %, Q 0) and the RfG case table.
+  # Case 13 (0.85 pu) has no Q requirement: run once at Q = 0 (split_case_13:
+  # false). true = the old 13A (Q 0) and 13B (Q max lagging); 13B must not be
+  # used, it can set Pmax although case 13 asks for no reactive power.
+  reference_case:  true
+  split_case_13:   false
+  # Footnote of the cases at U 0.95 pu (cases 9 and 10): "1" = P may be reduced
+  # down to 93 % Pmax only (as required by the reviewer); null = the case table
+  # (footnote 2: P reduced as much as technically necessary)
+  footnote_095:    "1"
+  # Case 11 (0.90 pu, Q >= 0.20 Pmax lagging): true = run at 100 % P with the
+  # highest lagging Q reached without a P reduction (up to the profile, 0.33);
+  # it passes when that Q is at least 0.20 Pmax. If Q stays below 0.20 Pmax
+  # (S and I <= 1.0 pu at every converter), footnote 2: |P| reduced (no floor,
+  # warning below 0.50 Pmax) until Q = 0.20 Pmax is delivered, and the case
+  # passes. false = P reduced (footnote 2) until the profile Q is delivered
+  case11_full_p:   true
+  # ESM: every case and point also in consumption mode (charging, P = -P, same
+  # U, Q requirement and footnotes; ESMCVD 2.0 4.1: the requirements apply in
+  # generation and consumption mode). Pmax is searched on the discharging
+  # cases; the charging cases are run at that Pmax. null = on for module "esm".
+  charging:        null
+
+  # Inverter limits: a case fulfils the requirement only when every inverter
+  # terminal voltage is within this band and no inverter current exceeds the
+  # limit (datasheet, e.g. SUN2000-115KTL: 0.85-1.10 pu). These usually set Pmax.
+  inverter_u_range_pu: [0.85, 1.10]
+  inverter_imax_pu:    1.0          # current [pu of rating] (= unit loading / 100)
+  inverter_smax_pu:    1.0          # apparent power [pu of the rating in the model, sgn x ngnum]
+  # Inverter P-Q capability from the datasheet / type test, for the inverter
+  # P-Q diagram of eon_4: [[Q, P], ...] in pu of the inverter rating, Q + supply
+  # (lagging), both sides, e.g. [[-0.6, 0], [-0.6, 0.8], [0, 1.0], [0.6, 0.8], [0.6, 0]].
+  # null = the apparent power limit (circle S = inverter_smax_pu).
+  inverter_pq_curve:   null
+  # Precision of the terminal voltage check: 3 = strict (1.1004 passes,
+  # 1.1006 fails); 2 = as the voltages are reported in the memos, anything
+  # shown as 1.10 passes (up to 1.1049). Ridderkerk Rev D used 2 (Table 4-1:
+  # case 7 Umax "1.10" at 0.95 MW accepted).
+  inverter_u_decimals: 3
+  # Where the terminal voltage limit is checked: null = at the inverter
+  # terminals (recommended: the inverter's range applies there). A busbar
+  # name / pattern list, e.g. ["ZVK*"], checks it at those LV station busbars
+  # instead (Ridderkerk Rev D Table 4-1 read 1.10 pu at the ZVK busbar while
+  # the inverter terminals, after the LV cable, were at 1.11 pu).
+  inverter_u_busbars: null
+
+  # Six-point procedure (NBNL 4.2.8): P of the low / medium / high points
+  # [pu of Pmax] = the operating points of the site test (10-20 %, 30-50 %, > 60 %)
+  # Points 1-4: P 0.10 (P1, P2) and 0.30 (P3, P4); high P (Points 5, 6) is
+  # covered by cases 1 and 2 (null). six_point_q: Q requested and required at
+  # the points, +/- [pu of Pmax] (0.33: maximum leading / lagging of the NBNL
+  # simulation table); null = the P-Q profile at that P.
+  six_point:    true
+  six_point_p:  [0.10, 0.30, null]
+  six_point_q:  0.33
+  six_point_u:  1.00
+
+  # Capability for the report figures (eon_4): the highest Q per direction with
+  # every inverter limit held (bisection on the Q requested, up to sweep_q_request)
+  #   sweeps          the capability line in the U-Q/Pmax and P-Q/Pmax overviews;
+  #                   on the U-Q sweep, P is reduced where a footnote allows it
+  #                   and full P falls short of the required Q
+  #   case_capability the capability bar in each case plot (about 16 extra load
+  #                   flows per case)
+  sweeps:            false
+  case_capability:   false
+  sweep_pq_p:        [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]   # at U = 1.0 pu
+  sweep_uq_u:        [0.85, 0.875, 0.90, 0.925, 0.95, 0.975, 1.00, 1.025, 1.05, 1.075, 1.10] # at P = Pmax
+  sweep_q_request:   0.60     # upper end of the Q search [pu of Pmax]
+  capability_iter:   7        # bisection steps (0.60 / 2^7 = 0.005 Pmax)
+
+  # Load flow loop
+  u_tol_pu:          0.001    # POC voltage reached within this
+  u_max_iter:        15       # external grid setpoint iterations
+  p_search_min:      0.50     # lowest P [pu] tried when the footnote sets no floor
+  p_search_iter:     8        # bisection steps of the P reduction search
+
+  # Evaluation tolerances (project values)
+  q_tol_mvar:        0.01     # Q one-sided at solver accuracy [Mvar]
+  p_tol_frac_pmax:   0.001    # P reached within 0.1 % of Pmax
