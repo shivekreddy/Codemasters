@@ -21,8 +21,8 @@
 # (capacitive, reactive power absorbed). Voltages in pu of the nominal POC
 # voltage. P in pu of Pmax.
 #
-# Read by EON\eon_1_reactive_power_cases.py (case set-up) and
-# EON\eon_2_reactive_power_check.py (evaluation). Nothing about the
+# Read by eon_1_reactive_power_cases.py (case set-up) and
+# eon_2_reactive_power_check.py (evaluation). Nothing about the
 # requirements is hard-coded in the scripts.
 # ==============================================================================
 

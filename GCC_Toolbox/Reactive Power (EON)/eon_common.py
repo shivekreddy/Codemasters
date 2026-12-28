@@ -1,11 +1,11 @@
 """
 EON studies: shared helpers (config, requirements, case list, folders).
 
-Self-contained: the EON scripts do not use Working Scripts\\gcc_common.py, so
+Self-contained: the EON scripts do not use Dynamic Studies\\gcc_common.py, so
 the EON phase can be set up and run before anything for the dynamic studies.
 
 Pure functions (no PowerFactory) for the requirements and the case list, so
-they are tested in EON\\tests.
+they can be tested without PowerFactory.
 """
 
 from __future__ import annotations
