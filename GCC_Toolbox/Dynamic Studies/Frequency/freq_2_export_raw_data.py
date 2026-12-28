@@ -10,14 +10,14 @@
 #
 # Cases without results in this model are not exported (listed in the output
 # window); results already in the folder for such a case (pasted in from
-# another model with freq_2b) are kept. Point a ComPython object at this
+# another model) are kept. Point a ComPython object at this
 # script and run it from PowerFactory.
 # ==============================================================================
 
 import sys
 import os
 
-# gcc_common.py and the project config live one folder up (Working Scripts)
+# gcc_common.py and the project config live one folder up (Dynamic Studies)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # PowerFactory keeps imported modules in memory for the whole session:
 # drop any cached copy so gcc_common.py is always loaded fresh from THIS

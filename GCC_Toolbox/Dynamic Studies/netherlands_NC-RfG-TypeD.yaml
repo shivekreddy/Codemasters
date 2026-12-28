@@ -4,7 +4,7 @@ meta:
   country: Netherlands
   tso: Netbeheer Nederland
   grid_code:
-    name: NC RfG – Dutch Implementation
+    name: NC RfG, Dutch Implementation
     version: "EU 2016/631"
     legal_basis: EU Regulation 2016/631 (NC RfG) + national implementation
   voltage_level: transmission
@@ -39,7 +39,7 @@ study_settings:
       FSM:    30.0
 
 # ============================================================================
-# COMMON REQUIREMENTS (technology‑neutral)
+# COMMON REQUIREMENTS (technology-neutral)
 # ============================================================================
 
 requirements_common:
@@ -80,7 +80,7 @@ requirements_common:
     ramp_rates:
       percent_per_min: 100
 
-  # Voltage‑dependent active power reduction P(U) (NC RfG Art. 16)
+  # Voltage-dependent active power reduction P(U) (NC RfG Art. 16)
   active_power_voltage_dependency:
     applicable: null
     evaluation_method: rms
@@ -92,7 +92,7 @@ requirements_common:
     recovery_after_voltage_normalization:
       required: true
 
-  # Steady‑state reactive power as function of voltage Q(U) (NC RfG Art. 15)
+  # Steady-state reactive power as function of voltage Q(U) (NC RfG Art. 15)
   reactive_power_voltage_dependency:
     applicable: null
     evaluation_method: rms
@@ -154,7 +154,7 @@ requirements_common:
 
 requirements_type_1:
 
-  # Fault ride‑through of synchronous machines (NC RfG Art. 16)
+  # Fault ride-through of synchronous machines (NC RfG Art. 16)
   fault_ride_through:
     applicable: true
     evaluation_method: rms
@@ -192,7 +192,7 @@ requirements_type_1:
     project_defined: true
     recovery_levels: null
 
-  # Short‑circuit current contribution of synchronous units
+  # Short-circuit current contribution of synchronous units
   short_circuit_contribution:
     applicable: true
     evaluation_method: calculation
@@ -202,24 +202,24 @@ requirements_type_1:
     time_points_ms: null
 
 # ============================================================================
-# TYPE 2 REQUIREMENTS (converter‑based plants)
+# TYPE 2 REQUIREMENTS (converter-based plants)
 # ============================================================================
 
 requirements_type_2:
 
-  # LFSM‑O, LFSM‑U and FSM frequency response (NC RfG Art. 13–15)
+  # LFSM-O, LFSM-U and FSM frequency response (NC RfG Art. 13 to 15)
   active_power_frequency_response:
     applicable: true
     evaluation_method: rms
 
     # --------------------------------------------------------------------------
-    # Shared simulation timing — applies to all frequency simulation types.
+    # Shared simulation timing: applies to all frequency simulation types.
     # t_stop_s must be >= last step time + step_duration_s across all types.
     # The script reads these values; nothing frequency-related is hardcoded.
     # --------------------------------------------------------------------------
     simulation_timing:
       t_start_s:        0.0    # Simulation start time [s]
-      t_stop_s:       330.0    # Simulation stop time [s] — FSM last step at 300 s + 30 s hold
+      t_stop_s:       330.0    # Simulation stop time [s]: FSM last step at 300 s + 30 s hold
       step_duration_s:  30.0   # Duration of each frequency step [s]
 
     lfsm_o:
@@ -328,7 +328,7 @@ requirements_type_2:
       frequency_restored: true
       tso_release_required: false
 
-  # LVRT/FRT for converter‑based plants (NC RfG Art. 16)
+  # LVRT/FRT for converter-based plants (NC RfG Art. 16)
   fault_ride_through:
     applicable: true
     evaluation_method: rms
@@ -395,7 +395,7 @@ requirements_type_2:
       ffci_min_residual_pu: 0.15
     priority: reactive_over_active
 
-  # Short‑circuit current behaviour of converter‑based plants
+  # Short-circuit current behaviour of converter-based plants
   short_circuit_contribution:
     applicable: true
     evaluation_method: calculation

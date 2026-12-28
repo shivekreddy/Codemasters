@@ -11,15 +11,15 @@
 #      (results: FRT\frt_3_export_raw_data.py)
 #
 # Usage:
-#   1. Edit project_config_update.yaml in Working Scripts (plant data,
+#   1. Edit project_config.yaml in Dynamic Studies (plant data,
 #      element names, grid code file, paths.root)
 #   2. Leave CONFIG_FILE below as None to use that config (one folder up),
 #      or set it to another config file
 #   3. Point a ComPython object at this script and run from PowerFactory
 #
 # Dependencies:
-#   PyYAML         — "<PF Python>\python.exe" -m pip install pyyaml
-#   gcc_common.py  — in Working Scripts (one folder up from this script)
+#   PyYAML: "<PF Python>\python.exe" -m pip install pyyaml
+#   gcc_common.py: in Dynamic Studies (one folder up from this script)
 #
 # Author  : GCC Automation Team
 # Version : 5.8
@@ -83,7 +83,7 @@
 # ----------------------
 #   * FIX: Qmax / Qmin sign. SC.qsetp is now written in the plant convention
 #     (QSETP_SIGN = +1): the Qmax case writes +q_factor x Pmax and the Qmin
-#     case -q_factor x Pmax. (v4.3 - v5.1 wrote them the other way round.)
+#     case -q_factor x Pmax. (v4.3 to v5.1 wrote them the other way round.)
 #
 # CHANGELOG v5.0 -> v5.1
 # ----------------------
@@ -136,7 +136,7 @@ import time as clock
 # ------------------------------------------------------------------------------
 # Make gcc_common.py importable (it sits next to this script)
 # ------------------------------------------------------------------------------
-# gcc_common.py and the project config live one folder up (Working Scripts)
+# gcc_common.py and the project config live one folder up (Dynamic Studies)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # PowerFactory keeps imported modules in memory for the whole session:
 # drop any cached copy so gcc_common.py is always loaded fresh from THIS
@@ -150,18 +150,18 @@ import powerfactory
 # ------------------------------------------------------------------------------
 # PATH TO PROJECT CONFIG
 #   Set an absolute path (file or folder) here, OR leave as None to use the
-#   project_config.yaml / project_config_update.yaml in Working Scripts
+#   project_config.yaml in Dynamic Studies
 #   (one folder up from this script).
 # ------------------------------------------------------------------------------
 CONFIG_FILE = None
 
 
 # ------------------------------------------------------------------------------
-# Maximum adaptive timestep [s] — solver hang protection.
+# Maximum adaptive timestep [s]: solver hang protection.
 #   With iopt_adapt=1, PowerFactory abandons a diverging case rather than
 #   shrinking the timestep indefinitely. 10 ms resolves the fault transient
 #   with ample margin.
-#   NOTE: this makes the result time base NON-UNIFORM — the evaluation tool
+#   NOTE: this makes the result time base NON-UNIFORM: the evaluation tool
 #   must interpolate on time, never index by row.
 # ------------------------------------------------------------------------------
 DTGRD_MAX_S = 0.01
@@ -193,7 +193,7 @@ POC_PLOT_VARS = [("poc_breaker", f"m:{v}:{POC_PLOT_SIDE}", None)
 
 
 # ==============================================================================
-# FAULT TYPE MAP  — grid code string -> PowerFactory i_shc integer
+# FAULT TYPE MAP: grid code string -> PowerFactory i_shc integer
 # ==============================================================================
 FAULT_TYPE_MAP = {
     "three_phase":            0,
@@ -209,7 +209,7 @@ FT_SHORT = {
     "two_phase_to_ground":    "2PH",     # the 2PH cases: two-phase-to-ground
 }
 
-# Variables recorded to the ElmRes result file for each study case —
+# Variables recorded to the ElmRes result file for each study case : 
 # single authoritative definition lives in gcc_common.
 RECORD_VARS = gcc.RECORD_VARS_FRT
 
@@ -241,7 +241,7 @@ def generate_study_cases(grid_code_cfg, sim_cfg, Pmax, Qmax, Qmin):
     fault type, Uret level, and Q condition (Q0 / Qmax / Qmin), one study
     case dict is produced.
 
-    Returns (cases, frt_block) — the case list and the fault_ride_through
+    Returns (cases, frt_block): the case list and the fault_ride_through
     block actually used (the manifest and plot ranges read from it).
     """
     frt = (grid_code_cfg
@@ -314,7 +314,7 @@ def generate_study_cases(grid_code_cfg, sim_cfg, Pmax, Qmax, Qmin):
 
 
 # ==============================================================================
-# 2.  BASE CASE RMS SETTINGS — read only (the script never changes them)
+# 2.  BASE CASE RMS SETTINGS: read only (the script never changes them)
 # ==============================================================================
 
 def check_base_case_rms(app, base_case, study_cases, recovery_time_s):
@@ -361,7 +361,7 @@ def compute_fault_impedance(uret, usetp, nom_Z, ratio_R_X):
 
     NOTE: this is the pre-fault voltage-divider estimate. The plant's reactive
     current injection during the fault raises the achieved Uret above the
-    target — the evaluation tool should report achieved vs target Uret per
+    target: the evaluation tool should report achieved vs target Uret per
     case (data is in the CSV: POC Pos-Seq Voltage during the fault window).
     """
     if uret <= 0.01:
@@ -407,13 +407,13 @@ def add_recorded_results(elmRes, elm_objects, app, record_vars=RECORD_VARS):
     """
     Add variables to the ElmRes result object for the active study case.
     elm_objects: dict mapping element_key -> PF object
-    record_vars: gcc.record_vars_frt(elem_cfg) — includes plant 2 if set
+    record_vars: gcc.record_vars_frt(elem_cfg): includes plant 2 if set
     """
     for elm_key, variable, _label in record_vars:
         elm = elm_objects.get(elm_key)
         if elm is None:
             app.PrintWarn(
-                f"  Record: element '{elm_key}' not found — skipping '{variable}'"
+                f"  Record: element '{elm_key}' not found: skipping '{variable}'"
             )
             continue
         elmRes.AddVariable(elm, variable)
@@ -460,7 +460,7 @@ def setup_plot_pages(app, sc_cfg, recovery_time_s, POC_BB, POC_BRK, plants,
     """
     Create and populate the POC page and one GU page per plant for the
     active study case. plants: [(GU busbar, inverter), ...]
-    names: legend names from gcc.plot_label_names() — every curve is labelled
+    names: legend names from gcc.plot_label_names(): every curve is labelled
     "<name> <variable> (<unit>)".
     """
 
@@ -526,7 +526,7 @@ def setup_plot_pages(app, sc_cfg, recovery_time_s, POC_BB, POC_BRK, plants,
               side=POC_PLOT_SIDE,
               pq_range=poc_pq_range(sc_cfg["psetp"], sc_cfg["qsetp"]))
 
-    # GU pages — one per plant
+    # GU pages: one per plant
     for n, (page_name, (GU_BB, Inverter)) in enumerate(
             zip(gu_page_names(len(plants)), plants), start=1):
         fill_page(page_name, GU_BB, names[f"gu_busbar{n}"],
@@ -555,7 +555,7 @@ COMTASKS_NAME = "Task Automation"
 
 def get_or_create_comtasks(app, sc_folder_root):
     """
-    Find (or create) the ComTasks object at the Study Cases root — the
+    Find (or create) the ComTasks object at the Study Cases root: the
     location PowerFactory itself uses. The frequency script never touches
     ComTasks, so the FRT script owns this object exclusively.
     """
@@ -571,7 +571,7 @@ def populate_task_automation(app, comtasks, study_cases, failed, sc_folder):
     in this run, each with its ComInc and ComSim commands.
 
     Cases already recorded in 'failed' (i.e. that failed during setup) are
-    skipped — there is nothing to run for them.
+    skipped: there is nothing to run for them.
 
     Returns (n_cases_added, n_commands_added).
     """
@@ -595,7 +595,7 @@ def populate_task_automation(app, comtasks, study_cases, failed, sc_folder):
         if not matches:
             app.PrintWarn(
                 f"  Task Automation: '{sc_name}' not found in "
-                f"'{sc_folder.loc_name}' — skipping."
+                f"'{sc_folder.loc_name}': skipping."
             )
             continue
         study_case = matches[0]
@@ -646,7 +646,7 @@ def verify_completion_from_results(app, study_cases, failed, sc_folder,
     Post-hoc failure detection for task_automation mode.
 
     ComTasks runs the cases, so this script never sees a ComSim return code
-    or a b:warnA count — without this check every case would be reported as
+    or a b:warnA count: without this check every case would be reported as
     "solved" in the manifest whether it converged or not.
 
     Each case's result file is checked to reach t_stop within a tolerance of
@@ -699,20 +699,20 @@ def verify_completion_from_results(app, study_cases, failed, sc_folder,
 
         if last_t is None:
             failed[sc_name] = (
-                "No result data — initial conditions or simulation failed "
+                "No result data: initial conditions or simulation failed "
                 "under Task Automation."
             )
             n_new_failures += 1
-            app.PrintWarn(f"  [{sc_name}] FAILED — no result data.")
+            app.PrintWarn(f"  [{sc_name}] FAILED: no result data.")
 
         elif last_t < (t_stop - tolerance):
             failed[sc_name] = (
                 f"Result file ends at t={last_t:.3f}s, expected {t_stop:.1f}s "
-                f"(tolerance {tolerance:.3f}s) — case did not complete."
+                f"(tolerance {tolerance:.3f}s): case did not complete."
             )
             n_new_failures += 1
             app.PrintWarn(
-                f"  [{sc_name}] FAILED — ended at t={last_t:.3f}s "
+                f"  [{sc_name}] FAILED: ended at t={last_t:.3f}s "
                 f"of {t_stop:.1f}s."
             )
 
@@ -730,8 +730,8 @@ def preflight(app, cfg, gc_cfg, sim_cfg, elem_cfg, out_dir, run_sim_only):
     Verify config, model elements, base case, and output folder.
 
     Returns (elm_objects, refs) where:
-      elm_objects — {elm_key: PF object} for result recording / CSV export
-      refs        — dict of the individually named objects the main loop uses
+      elm_objects: {elm_key: PF object} for result recording / CSV export
+      refs: dict of the individually named objects the main loop uses
     """
     app.PrintPlain("\nPreflight checks...")
 
@@ -759,7 +759,7 @@ def preflight(app, cfg, gc_cfg, sim_cfg, elem_cfg, out_dir, run_sim_only):
                                 required=False)
     if POC_BRK is None:
         # POC P/Q and currents are read from the breaker, so this is a hard
-        # error — but list the breakers that DO exist so the correct
+        # error: but list the breakers that DO exist so the correct
         # loc_name can be copied straight into the config.
         names = sorted(o.loc_name for o in
                        (app.GetCalcRelevantObjects("*.ElmCoup") or []))
@@ -773,7 +773,7 @@ def preflight(app, cfg, gc_cfg, sim_cfg, elem_cfg, out_dir, run_sim_only):
         if len(names) > 50:
             app.PrintPlain(f"      ... and {len(names) - 50} more")
         raise RuntimeError(
-            f"Element not found — class: ElmCoup, loc_name: "
+            f"Element not found: class: ElmCoup, loc_name: "
             f"'{elem_cfg['poc_breaker']}'. Set 'elements.poc_breaker' to one "
             f"of the names listed above."
         )
@@ -864,7 +864,7 @@ CONFIG_SECTIONS = ("project", "plant", "grid_code", "elements", "paths",
 def check_config_sections(cfg, config_path):
     """
     Clear error if a required top-level section is missing from the project
-    config — usually an indentation slip (a section name must start in
+    config: usually an indentation slip (a section name must start in
     column 1) or a section that was deleted/commented out while editing.
     """
     if not isinstance(cfg, dict):
@@ -878,7 +878,7 @@ def check_config_sections(cfg, config_path):
             f"Section(s) {missing} not found at the top level of the project "
             f"config:\n  {config_path}\n"
             f"Top-level sections found: {list(cfg)}\n"
-            + (f"Found indented under another section: {', '.join(nested)} — "
+            + (f"Found indented under another section: {', '.join(nested)}: "
                f"remove the indentation so it starts in column 1.\n"
                if nested else "")
             + "Each section name (e.g. 'elements:') must start in column 1, "
@@ -886,14 +886,14 @@ def check_config_sections(cfg, config_path):
 
 
 def _resolve_config_path():
-    """CONFIG_FILE (file OR folder), else the project config in Working Scripts."""
+    """CONFIG_FILE (file OR folder), else the project config in Dynamic Studies."""
     return gcc.resolve_config_path(__file__, CONFIG_FILE)
 
 
 def _run(app):
 
     app.PrintPlain("=" * 68)
-    app.PrintPlain("  GCC FRT Automation Script v5.10 — starting")
+    app.PrintPlain("  GCC FRT Automation Script v5.10: starting")
     app.PrintPlain("=" * 68)
     t0 = clock.perf_counter()
 
@@ -944,9 +944,9 @@ def _run(app):
     #   setup_only     : create cases + populate Task Automation, run nothing
     #   run_sim_only   : reuse the latest run folder instead of creating cases
     #   execution_mode : how the cases are run when setup_only = false
-    #                      'sequential'      — run from Python, three-layer
+    #                      'sequential': run from Python, three-layer
     #                                          convergence detection per case
-    #                      'task_automation' — populate ComTasks and Execute
+    #                      'task_automation': populate ComTasks and Execute
     #                                          (parallel-capable)
     #     execution_mode applies identically to the setup+run and the
     #     run_sim_only paths.
@@ -968,7 +968,7 @@ def _run(app):
     app.PrintPlain("Reduced P: " + (
         f"ON: Qmax/Qmin at {p_factor:g} x Pmax = {p_factor * Pmax:.2f} MW, "
         f"Q = +/-{Qmax:.2f} Mvar; Q0 at Pmax = {Pmax:.2f} MW" if reduced_p
-        else "off — P as set in the base case"))
+        else "off: P as set in the base case"))
 
     # --------------------------------------------------------------------------
     # 7.4  Generate study cases from grid code
@@ -984,7 +984,7 @@ def _run(app):
         )
         return
 
-    # Post-fault recovery time — used for per-case plot x-ranges
+    # Post-fault recovery time: used for per-case plot x-ranges
     recovery_time_s = 2.0
     try:
         rec = (frt_block.get("post_fault_recovery", {})
@@ -1005,7 +1005,7 @@ def _run(app):
         )
 
     # --------------------------------------------------------------------------
-    # 7.5  PREFLIGHT — before anything is created in the project
+    # 7.5  PREFLIGHT: before anything is created in the project
     # --------------------------------------------------------------------------
     elm_objects, refs = preflight(
         app, cfg, gc_cfg, sim_cfg, elem_cfg, out_dir, run_sim_only
@@ -1028,10 +1028,10 @@ def _run(app):
     sc_folder_root = refs["sc_folder_root"]
 
     opscen_folder_root = gcc.get_folder(app, "scen")
-    netdat_folder      = gcc.get_folder(app, "netdat")
+    gcc.get_folder(app, "netdat")      # checks the Network Data folder exists
 
     # --------------------------------------------------------------------------
-    # 7.6  Run folder — create new (setup) or find latest (run_sim_only)
+    # 7.6  Run folder: create new (setup) or find latest (run_sim_only)
     # --------------------------------------------------------------------------
     if run_sim_only:
         sc_folder = gcc.find_latest_run_folder(sc_folder_root, "FRT")
@@ -1042,7 +1042,7 @@ def _run(app):
             )
             return
         run_tag = sc_folder.loc_name
-        app.PrintPlain(f"\nRun folder : '{run_tag}'  [reusing existing — "
+        app.PrintPlain(f"\nRun folder : '{run_tag}'  [reusing existing: "
                        f"latest by parsed timestamp]")
     else:
         run_tag       = gcc.make_run_tag("FRT")
@@ -1067,7 +1067,7 @@ def _run(app):
     #        * Q setpoint. Written into the case's own scenario (a copy of the
     #          base case's scenario), never before that scenario is active, so
     #          the base case is never modified.
-    #        * P setpoint — only when simulation.frt_reduced_p = 1 (all cases),
+    #        * P setpoint: only when simulation.frt_reduced_p = 1 (all cases),
     #          into the same case scenario.
     #        * Simulation stop time (ComSim.tstop) from simulation.t_stop_s.
     # --------------------------------------------------------------------------
@@ -1110,13 +1110,13 @@ def _run(app):
                           if base_scenario is not None else "."))
 
     # --------------------------------------------------------------------------
-    # 7.10  Main loop — one iteration per study case
+    # 7.10  Main loop: one iteration per study case
     #
     #   Each case is wrapped in a try/except so a single bad OEM model cannot
     #   kill the entire run. Failures are recorded in the 'failed' dict with
     #   the reason, and the loop continues to the next case.
     # --------------------------------------------------------------------------
-    app.PrintPlain(f"\nProcessing study cases...")
+    app.PrintPlain("\nProcessing study cases...")
 
     failed = {}   # {case_name: reason_string}
     passed = []   # [case_name]
@@ -1128,7 +1128,6 @@ def _run(app):
         t_fault  = sc_cfg["t_fault"]
         t_clear  = sc_cfg["t_clear"]
         t_stop   = sc_cfg["t_stop"]
-        psetp    = sc_cfg["psetp"]
         qsetp    = sc_cfg["qsetp"]
         usetp    = sc_cfg["usetp"]
 
@@ -1144,12 +1143,12 @@ def _run(app):
                 existing = sc_folder.GetContents(f"{sc_name}.IntCase")
                 if existing:
                     study_case = existing[0]
-                    app.PrintPlain("    [exists] Study case — reusing.")
+                    app.PrintPlain("    [exists] Study case: reusing.")
                 else:
                     study_case = sc_folder.AddCopy(base_case)
                     if study_case is None:
                         raise RuntimeError(
-                            "AddCopy returned None — base case copy failed."
+                            "AddCopy returned None: base case copy failed."
                         )
                     study_case.loc_name = sc_name
                     app.PrintPlain(f"    [copied] '{base_case.loc_name}' -> '{sc_name}'")
@@ -1180,7 +1179,7 @@ def _run(app):
                 elmRes = app.GetFromStudyCase("ComInc").p_resvar
                 if elmRes is None:
                     app.PrintWarn("    No result object set in the case's "
-                                  "ComInc — variables not recorded.")
+                                  "ComInc: variables not recorded.")
                 else:
                     add_recorded_results(elmRes, elm_objects, app,
                                          record_vars + POC_PLOT_VARS)
@@ -1192,7 +1191,7 @@ def _run(app):
                                  POC_BB, POC_BRK, plants, plot_names)
                 app.PrintPlain("    Plot pages : POC, "
                                + ", ".join(gu_page_names(len(plants)))
-                               + " — configured.")
+                               + ": configured.")
 
                 # --------------------------------------------------------------
                 # F. Q setpoint, then save the case scenario so the case is
@@ -1209,7 +1208,7 @@ def _run(app):
 
             else:
                 # --------------------------------------------------------------
-                # run_sim_only — activate the existing study case from the
+                # run_sim_only: activate the existing study case from the
                 # run folder resolved in 7.6, then RE-APPLY the Q setpoint
                 # for this case (it travels in sc_cfg, so Q0/Qmax/Qmin are
                 # always right). Nothing else is changed.
@@ -1226,12 +1225,12 @@ def _run(app):
                 set_q_setpoint(qsetp)
 
             # ------------------------------------------------------------------
-            # G. Run simulation — SEQUENTIAL mode only.
+            # G. Run simulation: SEQUENTIAL mode only.
             #
             #   In task_automation mode the cases are executed by ComTasks
             #   after this loop (section 7.10b), so nothing is run here.
             #
-            #   PowerFactory's Python API is single-threaded — comSim.Execute()
+            #   PowerFactory's Python API is single-threaded: comSim.Execute()
             #   must be called on the main thread and is blocking.
             #
             #   Failure layers:
@@ -1262,7 +1261,7 @@ def _run(app):
                 warn_a = comSim.GetTotalWarnA()
                 if warn_a > 0:
                     raise RuntimeError(
-                        f"Simulation diverged — b:warnA={warn_a} fatal "
+                        f"Simulation diverged: b:warnA={warn_a} fatal "
                         f"solver warning(s). Results are unreliable."
                     )
 
@@ -1270,12 +1269,12 @@ def _run(app):
                 warn_c = comSim.GetTotalWarnC()
                 if warn_b > 0:
                     app.PrintWarn(
-                        f"    b:warnB={warn_b} — major convergence issues, "
+                        f"    b:warnB={warn_b}: major convergence issues, "
                         f"review results carefully."
                     )
                 if warn_c > 0:
                     app.PrintWarn(
-                        f"    b:warnC={warn_c} — minor convergence issues."
+                        f"    b:warnC={warn_c}: minor convergence issues."
                     )
 
                 app.PrintPlain("    Simulation complete.")
@@ -1283,11 +1282,11 @@ def _run(app):
             passed.append(sc_name)
 
         except Exception as exc:
-            # Record failure reason and move on — do NOT re-raise
+            # Record failure reason and move on: do NOT re-raise
             reason = str(exc)
             failed[sc_name] = reason
-            app.PrintWarn(f"    FAILED — {reason}")
-            app.PrintWarn(f"    Skipping plots and CSV for this case.")
+            app.PrintWarn(f"    FAILED: {reason}")
+            app.PrintWarn("    Skipping plots and CSV for this case.")
 
             # Best-effort: deactivate the broken study case so PF stays clean
             try:
@@ -1304,7 +1303,7 @@ def _run(app):
             f"plot's data series in this PowerFactory version.")
 
     # --------------------------------------------------------------------------
-    # 7.10b  TASK AUTOMATION — populate, and execute if requested
+    # 7.10b  TASK AUTOMATION: populate, and execute if requested
     #
     #   setup_only=true                       -> populate, do NOT execute
     #   execution_mode='task_automation'      -> populate, then Execute
@@ -1328,7 +1327,7 @@ def _run(app):
 
         if setup_only:
             app.PrintPlain(
-                "\n  setup_only=true — Task Automation populated but NOT executed.\n"
+                "\n  setup_only=true: Task Automation populated but NOT executed.\n"
                 "  Open  Study Cases > Task Automation,  check the "
                 "'Parallel Computing' page,\n"
                 "  then press Execute."
@@ -1337,7 +1336,7 @@ def _run(app):
             # ------------------------------------------------------------------
             # Execute the batch through ComTasks (parallel-capable).
             #
-            #   Parallel Computing settings are NOT scripted — enable them once
+            #   Parallel Computing settings are NOT scripted: enable them once
             #   on the Parallel Computing page and PF remembers them per
             #   project. Each parallel slot consumes a PowerFactory licence.
             #
@@ -1364,7 +1363,7 @@ def _run(app):
                 app, study_cases, failed, sc_folder, DTGRD_MAX_S
             )
             if n_new:
-                app.PrintWarn(f"  {n_new} case(s) did not complete — see summary.")
+                app.PrintWarn(f"  {n_new} case(s) did not complete: see summary.")
             else:
                 app.PrintPlain("  All executed cases reached t_stop.")
 
@@ -1383,7 +1382,7 @@ def _run(app):
         )
 
     # --------------------------------------------------------------------------
-    # 7.12  Run manifest — the interface contract for the evaluation tool
+    # 7.12  Run manifest: the interface contract for the evaluation tool
     #        Written on EVERY run (setup-only included) so the planned case
     #        list and its parameters are always on disk.
     # --------------------------------------------------------------------------
@@ -1439,8 +1438,8 @@ def _run(app):
                    f"Type {gc_meta.get('module_type', '?')}")
     app.PrintPlain(f"  Runtime   : {elapsed}s")
     if setup_only:
-        app.PrintPlain(f"  Mode      : setup only — Task Automation populated, "
-                       f"not executed")
+        app.PrintPlain("  Mode      : setup only: Task Automation populated, "
+                       "not executed")
     else:
         app.PrintPlain(f"  Mode      : {execution_mode}")
     app.PrintPlain(f"  Cases     : {n_passed} / {n_total} solved")
@@ -1449,13 +1448,13 @@ def _run(app):
         app.PrintPlain(
             "  NOTE      : failures detected post-hoc from result file length.\n"
             "              b:warnA divergence within a completed run is NOT\n"
-            "              detected in task_automation mode — use sequential\n"
+            "              detected in task_automation mode: use sequential\n"
             "              mode for full three-layer convergence diagnostics."
         )
 
     if failed:
         app.PrintPlain("")
-        app.PrintPlain(f"  FAILED CASES ({n_failed})  — share with OEM:")
+        app.PrintPlain(f"  FAILED CASES ({n_failed}): share with OEM:")
         app.PrintPlain("  " + "-" * 64)
         for name, reason in failed.items():
             app.PrintPlain(f"  x  {name}")

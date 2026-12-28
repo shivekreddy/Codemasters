@@ -8,7 +8,7 @@ Netcode elektriciteit Art. 3.13 sub 4, Art. 3.24 sub 2 and 3. Method as DNV
 report 25-1670 Rev. 2, Tables 4-2 to 4-11 (accepted by TenneT).
 
 Input: one run folder in "Freq Raw Data". The cases checked are the CSV files
-in it, whatever model they came from (freq_2 in one model, freq_2b in another):
+in it, whatever model they came from (freq_2 in one model, pasted in from another):
     LFSMO_Step.csv (+ LFSMO_Step.json), LFSMU_Ramp.csv, FSM_Step.csv, ...
     export_manifest.json   (optional)
 Case details (step event times, psetp) come from the case's .json, else from
@@ -227,7 +227,7 @@ def pref_values(P0: float, mode: str, cfg: dict = CONFIG) -> dict:
     at the threshold (P0 in the LFSM cases; 0.92 / 1.08 P0 in the FSM case).
     """
     k = cfg["fn_Hz"] * cfg["droop"]
-    fo, fu, fn = cfg["lfsm_o_threshold_Hz"], cfg["lfsm_u_threshold_Hz"], cfg["fn_Hz"]
+    fo, fu = cfg["lfsm_o_threshold_Hz"], cfg["lfsm_u_threshold_Hz"]
     if fsm_active(mode):
         return {"band": P0, "O": P0 * (1 - _fsm_df(fo, cfg) / k),
                 "U": P0 * (1 - _fsm_df(fu, cfg) / k)}
@@ -240,7 +240,7 @@ def fsm_active(mode: str) -> bool:
 
 
 def _fsm_df(f: float, cfg: dict) -> float:
-    """f - fn reduced by the FSM deadband (0 mHz for this project)."""
+    """f - fn reduced by the FSM deadband (controls.fsm_deadband_mhz)."""
     db = cfg["fsm_deadband_mHz"] / 1000.0
     d = f - cfg["fn_Hz"]
     return math.copysign(max(abs(d) - db, 0.0), d)
@@ -452,7 +452,7 @@ def manifest_events(entry: dict) -> list[tuple[float, float]]:
     ev = entry.get("step_events")
     if not ev:
         raise ValueError("No step_events for this case: re-export it with the "
-                         "latest freq_2 / freq_2b (they read the events from the "
+                         "latest freq_2 (it reads the events from the "
                          "study case when the run manifest is missing).")
     out = []
     for e in ev:

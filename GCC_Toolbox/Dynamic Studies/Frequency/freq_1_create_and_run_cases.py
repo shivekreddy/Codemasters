@@ -2,21 +2,21 @@
 # GCC Frequency Simulation Script
 # ==============================================================================
 # Creates study cases, operational scenarios, RMS simulation settings, and
-# plot pages for FSM, LFSM-O, and LFSM-U frequency simulations — then runs
+# plot pages for FSM, LFSM-O, and LFSM-U frequency simulations: then runs
 # them and exports results to CSV + a JSON run manifest.
 #
 # Reads the same project_config.yaml used by the FRT script.
 # Grid code requirements (active_power_frequency_response) are read from the
 # grid code file to determine which simulation types are applicable AND to
-# drive all simulation setup — step sequences, timing, and plot references.
+# drive all simulation setup: step sequences, timing, and plot references.
 #
 # NO frequency requirements are hardcoded in this script.
 # To change step sequences, timing, or zoom references: edit the grid code
 # YAML file only. This script stays unchanged across projects and grid codes.
 #
 # Per simulation type (FSM / LFSMO / LFSMU), two study cases are created:
-#   - <TYPE> Ramp  (frequency ramp test — events loaded from external .txt file)
-#   - <TYPE> Step  (frequency step test — events created automatically by script)
+#   - <TYPE> Ramp  (frequency ramp test: events loaded from external .txt file)
+#   - <TYPE> Step  (frequency step test: events created automatically by script)
 #
 # Step events are created as EvtParam objects on the ElmVac frequency voltage
 # source (elem_cfg['freq_voltage_source']), targeting the 'F0Hz' parameter.
@@ -24,19 +24,19 @@
 #   e.g. LFSMO_Step_50.2Hz_t30s
 #
 # Each study case gets three plot pages:
-#   Plot 1 — Main Results       : 4 graphs (frequency, voltage, P, Q)
-#   Plot 2 — Active power       : frequency + P overlay + X ref lines
-#   Plot 3 — Active power zoomed: same as Plot 2 + one extra zoomed ref line
+#   Plot 1: Main Results       : 4 graphs (frequency, voltage, P, Q)
+#   Plot 2: Active power       : frequency + P overlay + X ref lines
+#   Plot 3: Active power zoomed: same as Plot 2 + one extra zoomed ref line
 #
 # Usage:
-#   1. Edit project_config_update.yaml in Working Scripts for your project
+#   1. Edit project_config.yaml in Dynamic Studies for your project
 #   2. Leave CONFIG_FILE below as None to use that config (one folder up),
 #      or set it to another config file
 #   3. Point a ComPython object at this file and run from PowerFactory
 #
 # Dependencies:
-#   PyYAML         — "<PF Python>\python.exe" -m pip install pyyaml
-#   gcc_common.py  — in Working Scripts (one folder up from this script)
+#   PyYAML: "<PF Python>\python.exe" -m pip install pyyaml
+#   gcc_common.py: in Dynamic Studies (one folder up from this script)
 #
 # Author  : GCC Automation Team
 # Version : 3.2
@@ -77,7 +77,7 @@ import time as clock
 # ------------------------------------------------------------------------------
 # Make gcc_common.py importable (it sits next to this script)
 # ------------------------------------------------------------------------------
-# gcc_common.py and the project config live one folder up (Working Scripts)
+# gcc_common.py and the project config live one folder up (Dynamic Studies)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # PowerFactory keeps imported modules in memory for the whole session:
 # drop any cached copy so gcc_common.py is always loaded fresh from THIS
@@ -89,9 +89,9 @@ import powerfactory
 
 
 # ------------------------------------------------------------------------------
-# PATH TO PROJECT CONFIG — same file used by the FRT script.
+# PATH TO PROJECT CONFIG: same file used by the FRT script.
 #   Set an absolute path (file or folder) here, OR leave as None to use the
-#   project_config.yaml / project_config_update.yaml in Working Scripts
+#   project_config.yaml in Dynamic Studies
 #   (one folder up from this script).
 # ------------------------------------------------------------------------------
 CONFIG_FILE = None
@@ -127,7 +127,7 @@ _AXIS_ERRORS = []
 # ==============================================================================
 # 1.  RESULT VARIABLE RECORDING
 #     Every variable that is plotted OR needed by the evaluation tool is
-#     recorded explicitly — never assume the base case already records it.
+#     recorded explicitly: never assume the base case already records it.
 #     (element_key matches keys in cfg["elements"])
 # ==============================================================================
 
@@ -141,7 +141,7 @@ def add_recorded_results(elmRes, elm_objects, app):
         elm = elm_objects.get(elm_key)
         if elm is None:
             app.PrintWarn(
-                f"  Record: element '{elm_key}' not found — skipping '{variable}'"
+                f"  Record: element '{elm_key}' not found: skipping '{variable}'"
             )
             continue
         elmRes.AddVariable(elm, variable)
@@ -164,15 +164,15 @@ def get_freq_config(gc_cfg):
     """
     Read the active_power_frequency_response block from the grid code YAML and
     return:
-      type_configs  — dict keyed by type string ('LFSMO', 'LFSMU', 'FSM'):
+      type_configs: dict keyed by type string ('LFSMO', 'LFSMU', 'FSM'):
         {
           'step_events'    : [(time_s, freq_hz), ...],
           'plot_x_refs_s'  : [float, ...],
           'plot_zoom_ref_s': float,
         }
-      t_start_s     — simulation start time [s]
-      t_stop_s      — simulation stop time [s]
-      step_dur_s    — duration of each step [s]
+      t_start_s: simulation start time [s]
+      t_stop_s: simulation stop time [s]
+      step_dur_s: duration of each step [s]
 
     Raises RuntimeError if a required block is missing or malformed.
     """
@@ -247,7 +247,7 @@ def get_freq_config(gc_cfg):
 
 
 # ==============================================================================
-# 3.  SIMULATION STOP TIME — the only simulation setting the script changes
+# 3.  SIMULATION STOP TIME: the only simulation setting the script changes
 #     (everything else is taken from the copied base case)
 # ==============================================================================
 
@@ -276,10 +276,10 @@ def create_step_events(app, sim_type, freq_voltage_source, step_events):
     """
     evt_folder = app.GetFromStudyCase("Simulation Events/Fault.IntEvt")
     if evt_folder is None:
-        app.PrintWarn("    Could not access simulation events folder — events not created.")
+        app.PrintWarn("    Could not access simulation events folder: events not created.")
         return
 
-    # Clear only OUR events — scoped to the script's naming convention
+    # Clear only OUR events: scoped to the script's naming convention
     existing_events = evt_folder.GetContents("*_Step_*.EvtParam") or []
     for old_evt in existing_events:
         try:
@@ -342,7 +342,7 @@ def setup_freq_plot_pages(app, sim_type, variant, POC_BB, POC_BRK,
     prefix = sim_type   # 'FSM', 'LFSMO', or 'LFSMU'
 
     # ------------------------------------------------------------------
-    # PAGE 1 — Main Results (4 graphs in 2x2 layout)
+    # PAGE 1: Main Results (4 graphs in 2x2 layout)
     # ------------------------------------------------------------------
     page1_name = f"{prefix} Plot 1 - Main Results"
     page1      = desktop.GetPage(page1_name, 1, "GrpPage")
@@ -369,7 +369,7 @@ def setup_freq_plot_pages(app, sim_type, variant, POC_BB, POC_BRK,
     app.Rebuild(2)
 
     # ------------------------------------------------------------------
-    # PAGE 2 — Active power with labels:
+    # PAGE 2: Active power with labels:
     #   frequency on the left axis (fixed range per type), P on the right
     # ------------------------------------------------------------------
     page2_name = f"{prefix} Plot 2 - Active power with labels"
@@ -388,7 +388,7 @@ def setup_freq_plot_pages(app, sim_type, variant, POC_BB, POC_BRK,
     app.Rebuild(2)
 
     # ------------------------------------------------------------------
-    # PAGE 3 — Active power zoomed
+    # PAGE 3: Active power zoomed
     # ------------------------------------------------------------------
     page3_name = f"{prefix} Plot 3 - Active power zoomed"
     page3      = desktop.GetPage(page3_name, 1, "GrpPage")
@@ -404,7 +404,7 @@ def setup_freq_plot_pages(app, sim_type, variant, POC_BB, POC_BRK,
     app.Rebuild(2)
 
     app.PrintPlain(
-        f"    Plot pages  : '{page1_name}', '{page2_name}', '{page3_name}' — configured."
+        f"    Plot pages  : '{page1_name}', '{page2_name}', '{page3_name}': configured."
     )
 
 
@@ -419,8 +419,8 @@ def preflight(app, sim_cfg, elem_cfg, out_dir, run_sim_only):
     Verify config, model elements, base case, and output folder.
 
     Returns (elm_objects, refs) where:
-      elm_objects — {elm_key: PF object} for result recording / CSV export
-      refs        — dict of the individually named objects the main loop uses
+      elm_objects: {elm_key: PF object} for result recording / CSV export
+      refs: dict of the individually named objects the main loop uses
     """
     app.PrintPlain("\nPreflight checks...")
 
@@ -437,7 +437,7 @@ def preflight(app, sim_cfg, elem_cfg, out_dir, run_sim_only):
                                         required=False)
     if POC_BRK is None:
         # POC P/Q is the core measurement of the frequency study, so this stays
-        # a hard error — but list the breakers that DO exist so the correct
+        # a hard error: but list the breakers that DO exist so the correct
         # loc_name can be copied straight into the config.
         names = sorted(o.loc_name for o in
                        (app.GetCalcRelevantObjects("*.ElmCoup") or []))
@@ -451,7 +451,7 @@ def preflight(app, sim_cfg, elem_cfg, out_dir, run_sim_only):
         if len(names) > 50:
             app.PrintPlain(f"      ... and {len(names) - 50} more")
         raise RuntimeError(
-            f"Element not found — class: ElmCoup, loc_name: "
+            f"Element not found: class: ElmCoup, loc_name: "
             f"'{elem_cfg['poc_breaker']}'. Set 'elements.poc_breaker' to one "
             f"of the names listed above."
         )
@@ -526,14 +526,14 @@ def preflight(app, sim_cfg, elem_cfg, out_dir, run_sim_only):
 # ==============================================================================
 
 def _resolve_config_path():
-    """CONFIG_FILE (file OR folder), else the project config in Working Scripts."""
+    """CONFIG_FILE (file OR folder), else the project config in Dynamic Studies."""
     return gcc.resolve_config_path(__file__, CONFIG_FILE)
 
 
 def _run(app):
 
     app.PrintPlain("=" * 68)
-    app.PrintPlain("  GCC Frequency Simulation Script v3.2 — starting")
+    app.PrintPlain("  GCC Frequency Simulation Script v3.2: starting")
     app.PrintPlain("=" * 68)
     t0 = clock.perf_counter()
 
@@ -604,7 +604,7 @@ def _run(app):
 
     # Each applicable type gets two study cases: Ramp and Step.
     # Everything the evaluation tool needs travels in these dicts and lands
-    # in the run manifest — it never has to parse case-name strings.
+    # in the run manifest: it never has to parse case-name strings.
     study_cases = []
     for sim_type in applicable:
         tc = type_configs[sim_type]
@@ -625,7 +625,7 @@ def _run(app):
     app.PrintPlain(f"Study cases      : {[sc['name'] for sc in study_cases]}")
 
     # --------------------------------------------------------------------------
-    # 7.5  PREFLIGHT — before anything is created in the project
+    # 7.5  PREFLIGHT: before anything is created in the project
     # --------------------------------------------------------------------------
     elm_objects, refs = preflight(app, sim_cfg, elem_cfg, out_dir, run_sim_only)
     POC_BB           = refs["POC_BB"]
@@ -639,10 +639,10 @@ def _run(app):
     sc_folder_root   = refs["sc_folder_root"]
 
     opscen_folder_root = gcc.get_folder(app, "scen")
-    netdat_folder      = gcc.get_folder(app, "netdat")
+    gcc.get_folder(app, "netdat")      # checks the Network Data folder exists
 
     # --------------------------------------------------------------------------
-    # 7.6  Run folder — create new (setup) or find latest (run_sim_only)
+    # 7.6  Run folder: create new (setup) or find latest (run_sim_only)
     # --------------------------------------------------------------------------
     if run_sim_only:
         sc_folder = gcc.find_latest_run_folder(sc_folder_root, "FREQ")
@@ -653,7 +653,7 @@ def _run(app):
             )
             return
         run_tag = sc_folder.loc_name
-        app.PrintPlain(f"\nRun folder : '{run_tag}'  [reusing existing — "
+        app.PrintPlain(f"\nRun folder : '{run_tag}'  [reusing existing: "
                        f"latest by parsed timestamp]")
         opscen_folder = None
     else:
@@ -711,7 +711,7 @@ def _run(app):
                 app.PrintPlain(f"  [created] '{name}'")
 
     # --------------------------------------------------------------------------
-    # 7.9  Main loop — one iteration per study case
+    # 7.9  Main loop: one iteration per study case
     #
     #   Each case is wrapped in a try/except so a single bad case cannot kill
     #   the run. Failures are recorded in the 'failed' dict with the reason.
@@ -739,12 +739,12 @@ def _run(app):
                 existing = sc_folder.GetContents(f"{sc_name}.IntCase")
                 if existing:
                     study_case = existing[0]
-                    app.PrintPlain("    [exists] Study case — reusing.")
+                    app.PrintPlain("    [exists] Study case: reusing.")
                 else:
                     study_case = sc_folder.AddCopy(base_case)
                     if study_case is None:
                         raise RuntimeError(
-                            "AddCopy returned None — base case copy failed."
+                            "AddCopy returned None: base case copy failed."
                         )
                     study_case.loc_name = sc_name
                     app.PrintPlain(f"    [copied] '{base_case.loc_name}' -> '{sc_name}'")
@@ -759,10 +759,10 @@ def _run(app):
                 if opscen:
                     opscen.Activate()
                 else:
-                    app.PrintWarn(f"    Op scenario '{sc_name}' not found — skipping link.")
+                    app.PrintWarn(f"    Op scenario '{sc_name}' not found: skipping link.")
 
                 # --------------------------------------------------------------
-                # C. Step events — only for Step variant; Ramp uses external .txt
+                # C. Step events: only for Step variant; Ramp uses external .txt
                 # --------------------------------------------------------------
                 if variant == "Step":
                     create_step_events(
@@ -772,7 +772,7 @@ def _run(app):
                         step_events         = tc["step_events"],
                     )
                 else:
-                    app.PrintPlain("    Ramp variant — events loaded from external .txt file.")
+                    app.PrintPlain("    Ramp variant: events loaded from external .txt file.")
 
                 # --------------------------------------------------------------
                 # D. Record variables (added to the case's result object; no
@@ -781,7 +781,7 @@ def _run(app):
                 elmRes = app.GetFromStudyCase("ComInc").p_resvar
                 if elmRes is None:
                     app.PrintWarn("    No result object set in the case's "
-                                  "ComInc — variables not recorded.")
+                                  "ComInc: variables not recorded.")
                 else:
                     add_recorded_results(elmRes, elm_objects, app)
 
@@ -807,7 +807,7 @@ def _run(app):
 
             else:
                 # --------------------------------------------------------------
-                # run_sim_only — activate the existing study case from the run
+                # run_sim_only: activate the existing study case from the run
                 # folder resolved in 7.6 (NEVER recursively from the root),
                 # then RE-APPLY the source, setpoints and stop time.
                 # --------------------------------------------------------------
@@ -825,7 +825,7 @@ def _run(app):
             # G. Run simulation (sequential, main thread only)
             #
             #   The base case's own solver settings are used (step size,
-            #   step size adaptation, ...) — the script does not change them.
+            #   step size adaptation, ...): the script does not change them.
             #
             #   Failure layers (same as FRT script):
             #     1. ComInc non-zero return : initial conditions failed
@@ -852,7 +852,7 @@ def _run(app):
                 warn_a = comSim.GetTotalWarnA()
                 if warn_a > 0:
                     raise RuntimeError(
-                        f"Simulation diverged — b:warnA={warn_a} fatal "
+                        f"Simulation diverged: b:warnA={warn_a} fatal "
                         f"solver warning(s). Results are unreliable."
                     )
 
@@ -860,12 +860,12 @@ def _run(app):
                 warn_c = comSim.GetTotalWarnC()
                 if warn_b > 0:
                     app.PrintWarn(
-                        f"    b:warnB={warn_b} — major convergence issues, "
+                        f"    b:warnB={warn_b}: major convergence issues, "
                         f"review results carefully."
                     )
                 if warn_c > 0:
                     app.PrintWarn(
-                        f"    b:warnC={warn_c} — minor convergence issues."
+                        f"    b:warnC={warn_c}: minor convergence issues."
                     )
 
                 app.PrintPlain("    Simulation complete.")
@@ -875,8 +875,8 @@ def _run(app):
         except Exception as exc:
             reason = str(exc)
             failed[sc_name] = reason
-            app.PrintWarn(f"    FAILED — {reason}")
-            app.PrintWarn(f"    Skipping plots and CSV for this case.")
+            app.PrintWarn(f"    FAILED: {reason}")
+            app.PrintWarn("    Skipping plots and CSV for this case.")
             try:
                 app.GetActiveStudyCase().Deactivate()
             except Exception:
@@ -902,7 +902,7 @@ def _run(app):
         )
 
     # --------------------------------------------------------------------------
-    # 7.11  Run manifest — the interface contract for the evaluation tool
+    # 7.11  Run manifest: the interface contract for the evaluation tool
     # --------------------------------------------------------------------------
     manifest_path = gcc.write_run_manifest(
         out_dir, run_tag,
@@ -953,7 +953,7 @@ def _run(app):
 
     if failed:
         app.PrintPlain("")
-        app.PrintPlain(f"  FAILED CASES ({n_failed})  — share with OEM:")
+        app.PrintPlain(f"  FAILED CASES ({n_failed}): share with OEM:")
         app.PrintPlain("  " + "-" * 64)
         for name, reason in failed.items():
             app.PrintPlain(f"  x  {name}")

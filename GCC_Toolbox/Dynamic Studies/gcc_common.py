@@ -1,7 +1,7 @@
 # ==============================================================================
-# GCC Automation Tool — Common Function Library
+# GCC Automation Tool: Common Function Library
 # ==============================================================================
-# Shared functions used by the scripts in Working Scripts\FRT and \Frequency.
+# Shared functions used by the scripts in Dynamic Studies\FRT and \Frequency.
 # All functions that exist in both scripts live here exactly once, so a fix
 # lands in one place and both scripts stay in sync.
 #
@@ -9,8 +9,8 @@
 # -------------------------------------
 # PowerFactory's embedded Python does not know where this file lives, so each
 # script must add this file's folder to sys.path before importing. The
-# scripts sit in Working Scripts\FRT and Working Scripts\Frequency, this file
-# and the project config in Working Scripts:
+# scripts sit in Dynamic Studies\FRT and Dynamic Studies\Frequency, this file
+# and the project config in Dynamic Studies:
 #
 #     import sys, os
 #     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,7 +38,7 @@
 #   load_yaml, get_folder, find_element, activate_grid, configure_loadflow,
 #   set_xrange (was _set_xrange), find_study_case_recursive (from freq script).
 #
-# Changed / new — review these before first use:
+# Changed / new: review these before first use:
 #   export_results_to_csv : REWRITTEN. Column indices are now resolved per case
 #                           via ElmRes.FindColumn() instead of positional
 #                           col_idx + 1, with a runtime self-check of every
@@ -149,23 +149,23 @@ C_RED    = -15572290.0
 C_GREEN  = -5285188.0
 C_TEAL   = -14636533.0
 C_ORANGE = -36096.0
-C_REF    = 14            # dark gold/olive — fault / step reference lines
+C_REF    = 14            # dark gold/olive: fault / step reference lines
 
 # Frequency script set
-C_FREQ   = -556609.0     # purple/blue — frequency
-C_VOLT   = -36096.0      # orange/gold — voltage
-C_P      = -14636533.0   # teal        — active power
-C_Q      = -15572290.0   # red         — reactive power
+C_FREQ   = -556609.0     # purple/blue: frequency
+C_VOLT   = -36096.0      # orange/gold: voltage
+C_P      = -14636533.0   # teal: active power
+C_Q      = -15572290.0   # red: reactive power
 
 
 # ==============================================================================
-# 1b.  RECORDED VARIABLES — single authoritative definitions
+# 1b.  RECORDED VARIABLES: single authoritative definitions
 #      (element_key matches keys in cfg["elements"]; variable is the PF
 #       result string; label becomes the CSV column header)
 # ==============================================================================
 
 RECORD_VARS_FRT = [
-    # POC busbar — voltage only
+    # POC busbar: voltage only
     ("poc_busbar", "m:u:A",       "POC Voltage A [pu]"),
     ("poc_busbar", "m:u:B",       "POC Voltage B [pu]"),
     ("poc_busbar", "m:u:C",       "POC Voltage C [pu]"),
@@ -185,7 +185,7 @@ RECORD_VARS_FRT = [
     ("poc_breaker", "m:i1P:bus1",  "POC Active Current [kA]"),
     ("poc_breaker", "m:i1Q:bus1",  "POC Reactive Current [kA]"),
     ("poc_breaker", "m:i2Q:bus1",  "POC Neg-Seq Reactive Current [kA]"),
-    # Inverter (generator convention — signs opposite to the breaker).
+    # Inverter (generator convention: signs opposite to the breaker).
     # Lower-case i1P / i1Q / i2Q are in p.u. (PowerFactory: "i1P in p.u.").
     # Must match everything plotted on the GU page(s).
     ("inverter",    "m:Psum:bus1", "Inverter Active Power [MW]"),
@@ -197,7 +197,7 @@ RECORD_VARS_FRT = [
 
 # Plant 2 of a two-plant model (elements.gu_busbar2 / inverter2): exactly the
 # plant 1 GU busbar and inverter variables, labelled "GU 2 ..." /
-# "Inverter 2 ...". Only recorded and exported when plant 2 is configured —
+# "Inverter 2 ...". Only recorded and exported when plant 2 is configured : 
 # see record_vars_frt().
 _PLANT2_KEYS = {"gu_busbar": ("gu_busbar2", "GU ", "GU 2 "),
                 "inverter":  ("inverter2", "Inverter ", "Inverter 2 ")}
@@ -244,7 +244,7 @@ def element_name(elem_cfg, elm_key):
 
 def plant_elements(elem_cfg):
     """
-    [(gu_busbar name, inverter name), ...] — plant 1, plus plant 2 when
+    [(gu_busbar name, inverter name), ...]: plant 1, plus plant 2 when
     configured. Raises if plant 1 is missing or plant 2 is half-configured.
     """
     plants = []
@@ -525,7 +525,7 @@ def find_element(app, pf_class, loc_name, required=True):
     study case is active and finds elements inside compound models), then falls
     back to GetCalcRelevantObjects.
     """
-    # Strategy 1: full recursive netdat search — most reliable
+    # Strategy 1: full recursive netdat search: most reliable
     netdat = app.GetProjectFolder("netdat")
     if netdat:
         all_objs = netdat.GetContents(f"*.{pf_class}", 1)   # 1 = recursive
@@ -548,7 +548,7 @@ def find_element(app, pf_class, loc_name, required=True):
 
     if required:
         raise RuntimeError(
-            f"Element not found — class: {pf_class}, loc_name: '{loc_name}'.\n"
+            f"Element not found: class: {pf_class}, loc_name: '{loc_name}'.\n"
             "Check the 'elements' section of project_config.yaml."
         )
     return None
@@ -643,7 +643,7 @@ def find_study_case_recursive(folder, name):
 
 # Old format used by runs created before this module existed.
 _TAG_FMT_OLD = "%d-%m-%Y_%H-%M-%S"
-# New ISO format — sorts chronologically as a plain string.
+# New ISO format: sorts chronologically as a plain string.
 _TAG_FMT_ISO = "%Y-%m-%d_%H-%M-%S"
 
 
@@ -686,7 +686,7 @@ def find_latest_run_folder(root_folder, prefix):
     Folders are ranked by their PARSED timestamp, not by name, so the old
     DD-MM-YYYY folders and new ISO folders rank correctly side by side.
     (Plain string sort on DD-MM-YYYY picks the wrong folder across month
-    boundaries — that bug is what this helper replaces.)
+    boundaries: that bug is what this helper replaces.)
     Unparseable '<prefix>_*' folders are ignored with no error; folders
     renamed with text after the timestamp are accepted.
     """
@@ -708,10 +708,10 @@ def find_latest_run_folder(root_folder, prefix):
 def configure_loadflow(ldf):
     """Apply standard load flow settings."""
     ldf.iopt_net    = 0   # AC balanced positive sequence
-    ldf.iPST_at     = 1   # auto tap — phase shifters
+    ldf.iPST_at     = 1   # auto tap: phase shifters
     ldf.iopt_plim   = 1   # consider active power limits
-    ldf.iopt_at     = 1   # auto tap — transformers
-    ldf.iopt_asht   = 1   # auto tap — shunts
+    ldf.iopt_at     = 1   # auto tap: transformers
+    ldf.iopt_asht   = 1   # auto tap: shunts
     ldf.iopt_lim    = 1   # consider reactive power limits
     ldf.iopt_pq     = 1   # voltage-dependent loads
     ldf.iopt_fls    = 0   # no feeder load scaling
@@ -735,7 +735,7 @@ def set_xrange(plot, x_min, x_max, app):
             x_axis = plot.GetContents("*.PltAxis")
         if x_axis:
             ax = x_axis[0]
-            ax.rangeMax = float(x_max)   # max first — see docstring
+            ax.rangeMax = float(x_max)   # max first: see docstring
             ax.rangeMin = float(x_min)
             try:
                 ax.iAutoScale = 0
@@ -907,7 +907,7 @@ def make_graph(page, title, elm_var_color_list,
 
 
 # ==============================================================================
-# 7.  CSV EXPORT  — one study case -> one CSV file (FindColumn-based)
+# 7.  CSV EXPORT: one study case -> one CSV file (FindColumn-based)
 # ==============================================================================
 
 def build_column_map(elmRes, elm_objects, record_vars, app, sc_name):
@@ -942,14 +942,14 @@ def build_column_map(elmRes, elm_objects, record_vars, app, sc_name):
             actual_var = elmRes.GetVariable(col)
             if actual_var and actual_var != variable:
                 app.PrintWarn(
-                    f"  CSV export [{sc_name}]: column self-check FAILED — "
+                    f"  CSV export [{sc_name}]: column self-check FAILED: "
                     f"FindColumn returned col {col} holding '{actual_var}', "
                     f"expected '{variable}'. Column filled with 0."
                 )
                 col_map[(elm_key, variable)] = None
                 continue
         except Exception:
-            pass   # GetVariable unavailable — trust FindColumn
+            pass   # GetVariable unavailable: trust FindColumn
 
         col_map[(elm_key, variable)] = col
     return col_map
@@ -1057,8 +1057,8 @@ CONFIG_NAMES = ("project_config.yaml", "project_config_update.yaml")
 def resolve_config_path(script_file, config_file=None):
     """
     config_file (file OR folder), else the project config next to
-    script_file or one folder up (scripts in Working Scripts\\FRT and
-    \\Frequency share the config in Working Scripts).
+    script_file or one folder up (scripts in Dynamic Studies\\FRT and
+    \\Frequency share the config in Dynamic Studies).
     """
     if config_file:
         folders = [config_file] if os.path.isdir(config_file) else []
@@ -1145,7 +1145,7 @@ def export_raw_results(app, study, script_file, run_tag=None, config_file=None,
                folder name is added below it. An existing export_manifest.json
                there is kept: the exported cases are added or replaced.
     write_manifest False -> no export_manifest.json, only the CSV and .json
-               per case (freq_2b: the folder's files can be pasted into a
+               per case (the folder's files can be pasted into a
                Freq Raw Data run folder without replacing its manifest).
 
     run_tag None -> paths.freq_run from the project config, else the latest
@@ -1256,7 +1256,7 @@ def export_raw_results(app, study, script_file, run_tag=None, config_file=None,
             app, case, elm_objects, record_vars, tmp_path)
 
         # No results in this model, but the folder already holds results for
-        # the case (e.g. pasted in from another model with freq_2b): keep them.
+        # the case (e.g. pasted in from another model): keep them.
         kept = _existing_case_with_results(export_dir, fname) if last_t is None else None
         if kept is not None:
             os.remove(tmp_path)
@@ -1359,7 +1359,7 @@ def write_run_manifest(output_dir, run_tag, proj_cfg, plant_summary,
         plant_summary : dict of resolved plant values (Pmax, U_POC, In, ...)
         gc_path       : path of the grid code YAML used
         gc_meta       : gc_cfg['meta'] dict, written as-is
-        study_cases   : list of case dicts — written as-is plus status
+        study_cases   : list of case dicts: written as-is plus status
         failed        : {case_name: reason}
         extra         : optional dict merged into the top level (e.g. csv path)
 
@@ -1732,7 +1732,7 @@ def export_plots(app, label, script_file, fmt="png"):
 
 
 # ==============================================================================
-# 11. FRT RAW DATA EXPORT: frt_3_export_raw_data.py / frt_3b_export_selected_cases.py
+# 11. FRT RAW DATA EXPORT: frt_3_export_raw_data.py
 # ==============================================================================
 # One folder per study case, one CSV per FRT plot page holding exactly that
 # page's variables (time_s first; headers "<plot label> <variable> (<unit>)").
@@ -1741,7 +1741,7 @@ def export_plots(app, label, script_file, fmt="png"):
 # else one "GU Terminal" page.
 
 # ------------------------------------------------------------------------------
-# PAGE CONTENT — the same variables as the FRT plot pages
+# PAGE CONTENT: the same variables as the FRT plot pages
 # ------------------------------------------------------------------------------
 FRT_RAW_BUSBAR_VARS = ["m:u:A", "m:u:B", "m:u:C", "m:u1", "m:u2"]
 FRT_RAW_SOURCE_VARS = ["m:Psum:bus1", "m:Qsum:bus1", "m:i1P:bus1", "m:i1Q:bus1",
@@ -1766,7 +1766,7 @@ def frt_raw_pages(config_file):
     """
     if not os.path.isfile(config_file):
         raise RuntimeError(f"Project config not found:\n  {config_file}\n"
-                           "It must be in Working Scripts, next to gcc_common.py.")
+                           "It must be in Dynamic Studies, next to gcc_common.py.")
     cfg = load_yaml(config_file) or {}
     elem = cfg.get("elements")
     if not isinstance(elem, dict):
@@ -1823,7 +1823,7 @@ def find_run_folder_any(app, name):
     if not found:
         raise RuntimeError(f"Study case folder '{name}' not found under Study Cases.")
     if len(found) > 1:
-        app.PrintWarn(f"  {len(found)} folders named '{name}' found — exporting "
+        app.PrintWarn(f"  {len(found)} folders named '{name}' found: exporting "
                       f"the first one.")
     return found[0]
 
@@ -1841,7 +1841,7 @@ def result_column_index(elmRes):
 def export_frt_case(app, case, case_dir, pages):
     """
     Write one CSV per page for one study case.
-    Returns (n_rows, t_end, files, missing) — n_rows 0 if there are no results.
+    Returns (n_rows, t_end, files, missing): n_rows 0 if there are no results.
     """
     case.Activate()
     elmRes = app.GetFromStudyCase("ComInc").p_resvar

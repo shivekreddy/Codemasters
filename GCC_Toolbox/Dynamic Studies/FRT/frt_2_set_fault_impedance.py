@@ -1,12 +1,12 @@
 # ==============================================================================
-# GCC FRT — Set Fault Impedances
+# GCC FRT: Set Fault Impedances
 # ==============================================================================
 # Overwrites the fault impedance (R_f, X_f) of the fault events in every study
 # case of the latest FRT run folder, using the values in the table below.
 #
 # frt_1_create_and_run_cases.py pre-fills each case with an ESTIMATED impedance. The
 # retained voltage the plant actually sees is usually different, so tune the
-# values here and re-run this script — no need to rebuild the study cases.
+# values here and re-run this script: no need to rebuild the study cases.
 #
 # Every case with the same retained voltage gets the same impedance, whatever
 # its fault type or Q condition:
@@ -22,13 +22,13 @@
 #   3. Point a ComPython object at this script and run it from PowerFactory
 #   4. Re-run the FRT simulations (setup_only: false, run_sim_only: true)
 #
-# Dependencies: gcc_common.py in Working Scripts (one folder up).
+# Dependencies: gcc_common.py in Dynamic Studies (one folder up).
 # ==============================================================================
 
 import sys
 import os
 
-# gcc_common.py and the project config live one folder up (Working Scripts)
+# gcc_common.py and the project config live one folder up (Dynamic Studies)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.modules.pop("gcc_common", None)      # always load gcc_common fresh
 import gcc_common as gcc
@@ -106,8 +106,8 @@ def _run(app):
                    key=lambda c: (case_uret(c.loc_name) or 0, c.loc_name))
 
     app.PrintPlain("=" * 72)
-    app.PrintPlain(f"  GCC FRT — Set Fault Impedances  "
-                   f"({'DRY RUN — nothing written' if DRY_RUN else 'WRITING'})")
+    app.PrintPlain(f"  GCC FRT: Set Fault Impedances  "
+                   f"({'DRY RUN: nothing written' if DRY_RUN else 'WRITING'})")
     app.PrintPlain("=" * 72)
     app.PrintPlain(f"  Run folder : {run_folder.loc_name}   ({len(cases)} cases)\n")
     app.PrintPlain(f"  {'Case':24s} {'R now':>9s} {'X now':>9s}   "
@@ -129,7 +129,7 @@ def _run(app):
 
         rx = impedance_for(uret)
         for evt in events:
-            new = f"{rx[0]:9.4f} {rx[1]:9.4f}" if rx else f"{'—':>9s} {'—':>9s}"
+            new = f"{rx[0]:9.4f} {rx[1]:9.4f}" if rx else f"{': ':>9s} {': ':>9s}"
             app.PrintPlain(f"  {name:24s} {evt.R_f:9.4f} {evt.X_f:9.4f}   {new}")
             if rx and not DRY_RUN:
                 evt.R_f = float(rx[0])
@@ -138,7 +138,7 @@ def _run(app):
 
     app.PrintPlain("  " + "-" * 66)
     if DRY_RUN:
-        app.PrintPlain("  DRY RUN — set DRY_RUN = False to write the new values.")
+        app.PrintPlain("  DRY RUN: set DRY_RUN = False to write the new values.")
     else:
         app.PrintPlain(f"  {n_changed} fault event(s) updated.")
 

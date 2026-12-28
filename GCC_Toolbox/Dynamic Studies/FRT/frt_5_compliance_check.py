@@ -25,7 +25,7 @@ Usage, command line (also used by the tests):
 
 Reference points are taken at exact samples (by index): the last sample
 before the fault-inception jump and the last sample before the clearance
-jump — the PowerFactory cursor readings. Short transients at the events are
+jump: the PowerFactory cursor readings. Short transients at the events are
 never assessed. Every assumption that triggers is reported as a flag.
 Nothing is rounded until the table sheets.
 """
@@ -53,7 +53,7 @@ except ImportError as _exc:
 
 
 # ==============================================================================
-# SETTINGS FOR RUNNING FROM POWERFACTORY (ComPython) — edit before executing
+# SETTINGS FOR RUNNING FROM POWERFACTORY (ComPython): edit before executing
 # ==============================================================================
 # Folders: none to set here (project config paths.root, see the docstring).
 
@@ -66,7 +66,7 @@ PF_TC = None
 
 
 # ==============================================================================
-# CONFIGURATION — all values editable
+# CONFIGURATION: all values editable
 # ==============================================================================
 # Evaluation settings only. The project values (Pmax, current limits, k
 # setting, setpoints, inverter protection) come from the project config and
@@ -110,6 +110,11 @@ CONFIG: dict = {
 }
 
 
+def _whole(x: float):
+    """x as an int when it is a whole number (prints 420 ms, not 420.0 ms)."""
+    return int(round(x)) if abs(x - round(x)) < 1e-9 else x
+
+
 def project_settings(pcfg: dict, gc: dict, gc_path: str | None = None) -> dict:
     """
     The project and grid code values of the check, from the project config
@@ -142,7 +147,7 @@ def project_settings(pcfg: dict, gc: dict, gc_path: str | None = None) -> dict:
     if missing or not frt.get("frt_scenarios"):
         raise RuntimeError("grid code file: missing " + ", ".join(
             missing + ([] if frt.get("frt_scenarios") else ["fault_ride_through.frt_scenarios"])))
-    durations = {int(round(float(sc["uret_pu"]) * 100)): float(sc["clearance_duration_s"]) * 1000.0
+    durations = {int(round(float(sc["uret_pu"]) * 100)): _whole(float(sc["clearance_duration_s"]) * 1000.0)
                  for sc in frt["frt_scenarios"]}
     return {
         "pmax_MW": pmax,
@@ -156,10 +161,10 @@ def project_settings(pcfg: dict, gc: dict, gc_path: str | None = None) -> dict:
         "k_set": float(ctl["k_factor"]),
         "k_range": dvs.get("k_factor_range"),
         "ffci_min_residual_pu": float(dvs["ffci_min_residual_pu"]),
-        "ti90_limit_ms": float(rt["ti90"]),
-        "ti90_limit_incl_seq_ms": float(rt["ti90_incl_seq"]),
-        "ts_limit_ms": float(rt["ts"]),
-        "ts_limit_incl_seq_ms": float(rt["ts_incl_seq"]),
+        "ti90_limit_ms": _whole(float(rt["ti90"])),
+        "ti90_limit_incl_seq_ms": _whole(float(rt["ti90_incl_seq"])),
+        "ts_limit_ms": _whole(float(rt["ts"])),
+        "ts_limit_incl_seq_ms": _whole(float(rt["ts_incl_seq"])),
         "p_recovery_frac": 1.0 - float(rec["tolerance_percent"]) / 100.0,
         "p_recovery_limit_s": float(rec["recovery_time_s"]),
         "p_recovery_hold_s": float(rec["hold_s"]),
@@ -1318,7 +1323,7 @@ def plot_case(res: dict, folder: str, out_dir: str, cfg: dict = CONFIG) -> None:
             if ti is not None:
                 ax.axvline(ti, ls="--", lw=0.8, color=line.get_color(),
                            label=f"Ti,90 {sig} = {ti:.1f} ms")
-        ax.set_title(f"{case.name} — {r['location']}")
+        ax.set_title(f"{case.name}: {r['location']}")
         ax.set_xlabel("time after t_f [ms]")
         ax.set_ylabel("current [p.u., report base]")
         ax.grid(True, alpha=0.3)
@@ -1476,7 +1481,7 @@ def run_in_powerfactory(app) -> None:
     try:
         run(folder, out, PF_PLOTS, PF_TF, PF_TC, cfg)
     except PermissionError as exc:
-        app.PrintError(f"Could not write the output — is {os.path.basename(out)} "
+        app.PrintError(f"Could not write the output: is {os.path.basename(out)} "
                        f"open in Excel? ({exc})")
     except Exception as exc:
         app.PrintError(f"FRT compliance check aborted: {exc}")
