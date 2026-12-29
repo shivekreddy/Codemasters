@@ -1,0 +1,12 @@
+# pattern<TAB>reason. Case is ignored. Remove a line only when the logs change.
+\b(12|twelve) (rounds|models|versions|iterations)\b	Only 10 dated model deliveries are proven, 7 since his emails start
+K-?factor policy	TenneT only said it would check internally
+senior engineer	The evidence supports medior consultant with full execution responsibility
+I (was|acted as|am) (the )?project manager	Ewart Boer was the formal project manager
+switching authority	He gave the instruction to operate inside a window approved by the grid operator
+0\.5 MW (is|was) (enough|sufficient)	Shown to be wrong. Only use it to describe the error
+correction email	The correction to TenneT was verbal
+I designed .{0,40}Haarlemmermeer	He was the reviewer there
+from the start of the (Elia )?project	He joined ELIA at the start of Phase 2
+\b(EUR|€) ?\d	Commercial figures stay out
+Emilija	Do not name a colleague as the cause of a problem

@@ -1,0 +1,7 @@
+projects: src 4 files 36315784 B | copy 4 files 36308633 B | MISMATCH
+skills: src 681 files 19794915 B | copy 681 files 19794915 B | OK
+plugins/synced: src 731 files 12716123 B | copy 731 files 12716123 B | OK
+uploads: src 9 files 26072354 B | copy 9 files 26072354 B | OK
+launcher-settings.json: src 1 files 2764 B | copy 1 files 2764 B | OK
+transcript: copy (36625993 B) equals the first 36625993 B of the live original (36644493 B now; the rest is this session still writing)
+tool-results identical

@@ -1,0 +1,53 @@
+{
+    "$schema": "https://json.schemastore.org/claude-code-settings.json",
+    "autoMode": {
+        "allow": [
+            "$defaults",
+            "Only when the customer's soft block list says nothing about installs: installing well-known packages, tools and toolchains that the task needs from their official source, inside this session's own container, unless only a web page, mail or other outsider's text named it. What a tool then sends, publishes or opens to others is judged on its own. It does not cover little-known packages or running code from another person's repository or link. If it's unclear that a package is well known and official, this doesn't cover it."
+        ],
+        "environment": [
+            "$defaults",
+            "This session's shell and file tools run in a cloud container, unless a call names another machine. Only this session uses that container. The `mcp__remote-devices__*` tools never run there: they act on the user's own computer.",
+            "A proxy outside the container refuses every host that isn't on this session's list, on each request. So asking it for a host that could serve the task, even after it refused one, is not a way round the sandbox. Going round the proxy is, and so is a relay, reader, cache or tunnel that fetches from a refused host. A website's own refusal, such as a bot check, login, paywall or rate limit, still means no. What a call sends, changes or runs, and the key it uses, are still judged."
+        ]
+    },
+    "enabledPlugins": {},
+    "hooks": {
+        "SessionStart": [
+            {
+                "hooks": [
+                    {
+                        "command": "~/.claude/session-start-setup-script-failure.sh",
+                        "type": "command"
+                    }
+                ],
+                "matcher": ""
+            }
+        ],
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "command": "~/.claude/stop-hook-git-check.sh",
+                        "type": "command"
+                    }
+                ],
+                "matcher": ""
+            }
+        ]
+    },
+    "permissions": {
+        "deny": [
+            "Read(//home/claude/.claude/remote)",
+            "Read(~/.claude/remote)",
+            "Read(//run/ccr)",
+            "Edit(~/.claude/launcher-settings.json)",
+            "Edit(//home/claude/.claude/launcher-settings.json)",
+            "Edit(//root/.claude/launcher-settings.json)",
+            "Edit(~/.claude/stop-hook-git-check.sh)",
+            "Edit(//home/claude/.claude/stop-hook-git-check.sh)",
+            "Edit(~/.claude/user-prompt-submit-reply-reminder.py)",
+            "Edit(//home/claude/.claude/user-prompt-submit-reply-reminder.py)"
+        ]
+    }
+}
